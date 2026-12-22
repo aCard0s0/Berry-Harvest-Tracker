@@ -48,7 +48,8 @@ Suporta pistolas HID tipo **Iatech BCST-35** (USB ou Bluetooth, modo teclado). D
 
 ## Configuração de ambiente
 
-- A app usa Supabase apenas para `access_logs`. As variáveis no Replit estão sem prefixo (`SUPABASE_URL`, `SUPABASE_ANON_KEY`); o `vite.config.ts` mapeia-as via `define` para `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` em build time. Se este `define` for removido a página fica em branco no arranque.
+- A app usa Supabase apenas para `access_logs`. As variáveis no Replit estão sem prefixo (`SUPABASE_URL`, `SUPABASE_ANON_KEY`); o `vite.config.ts` mapeia-as via `define` para `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` em build time. O Supabase é opcional: sem estas variáveis a app arranca na mesma e apenas deixa de registar `access_logs` (aviso na consola).
+- `VITE_API_URL` (opcional) — base do API quando não é servido na mesma origem. Usar sempre `apiUrl()` de `src/lib/api.ts` em vez de concatenar a variável.
 
 ## API Endpoints
 
@@ -83,8 +84,19 @@ Suporta pistolas HID tipo **Iatech BCST-35** (USB ou Bluetooth, modo teclado). D
 
 ## Componentes-chave
 
-- `ChecklistModal.tsx` — Modal de verificação diária obrigatório (localStorage para controlo diário)
-- `Layout.tsx` — Header com estado da balança FFN Baxtran + navegação inferior (4 separadores)
+- `ChecklistModal.tsx` — Modal de verificação diária obrigatório (localStorage para controlo diário, data local)
+- `Layout.tsx` — Header com logótipo, estado da balança, botão "Ligar balança" e terminar sessão + navegação inferior (4 separadores: Pesar, Entrada/Saída, Ranking, Equipa)
+- `Logo.tsx` — Marca MirtiloTrack (mesmo desenho de `public/favicon.svg` e dos ícones em `public/icons/`)
+- `Modal.tsx` — Base de todos os modais (role="dialog", Escape, animação). Usar sempre este componente para novos modais.
+- `ConfirmProvider.tsx` — `useConfirm()` substitui `window.confirm`: `if (!(await confirm({ title, destructive }))) return;`
+- `ShiftEditorModal.tsx` — Criar/editar um turno (partilhado por Entradas/Saídas e Folha de Horas)
+- `QualityChips.tsx` — Chips de ocorrências de qualidade (seleccionáveis e badges compactos)
+- `components/workers/` — Modais da página Equipa (novo, editar, QR/código de barras, folha de horas) e exportação PDF da folha de horas
+- `components/ranking/ranking-export.ts` — Cartão de ranking para exportar em PNG/PDF
+- `lib/brand.ts` — Nome da app e cores de marca (usar `APP_NAME`, nunca escrever o nome à mão)
+- `lib/format.ts` — `todayISO`, `fmtTime`, `fmtHours`, `fmtDate`, `localDateTimeToISO`
+- `lib/api.ts` — `apiUrl()` e chamadas tipadas para endpoints fora do OpenAPI (`/reports/range`, `/attendance/shift/bulk-update`)
+- `lib/export-image.ts` — Captura PNG/PDF (html-to-image e jsPDF carregados a pedido)
 - `use-scale.ts` — Hook Web Serial API (9600 8N1, parser regex `ST,GS:`)
 - `use-qr-scanner.ts` — Hook jsQR para scanner de câmara
 - `use-beep.ts` — Feedback sonoro (sucesso, erro, aviso)
