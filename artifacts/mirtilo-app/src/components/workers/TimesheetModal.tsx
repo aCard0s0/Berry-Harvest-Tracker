@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useGetWorkerTimesheet, useDeleteAttendanceShift } from "@workspace/api-client-react";
 import { Plus, Clock, Download, X, Calendar as CalendarIcon, Euro, Pencil, Trash2, AlertTriangle, FileText, Medal } from "lucide-react";
-import { format, subDays } from "date-fns";
+import { format } from "date-fns";
+import { keepPreviousData } from "@tanstack/react-query";
 import { Modal } from "@/components/Modal";
 import { Spinner } from "@/components/Spinner";
 import { StatTile as Stat } from "@/components/StatTile";
@@ -12,13 +13,11 @@ import { useConfirm } from "@/components/ConfirmProvider";
 import { useToast } from "@/hooks/use-toast";
 import { apiUrl, useRangeReport } from "@/lib/api";
 import { renderToPng, savePngAsPdf } from "@/lib/export-image";
-import { fmtDate, fmtHours, fmtTime, todayISO } from "@/lib/format";
+import { daysAgoISO, fmtDate, fmtHours, fmtTime, todayISO } from "@/lib/format";
 import { QUALITY_ISSUES, QUALITY_LABELS } from "@/lib/quality-issues";
 import { buildTimesheetElement, type WorkerRank } from "./timesheet-export";
 
 const MEDAL_BG = ["bg-yellow-500", "bg-slate-400", "bg-amber-600"];
-
-const daysAgoISO = (days: number) => format(subDays(new Date(), days), "yyyy-MM-dd");
 
 /** Per-worker timesheet: shifts per day, hours, pay and CSV/PDF export. */
 export function TimesheetModal({ worker, onClose }: { worker: { id: string; name: string }; onClose: () => void }) {
@@ -51,7 +50,7 @@ export function TimesheetModal({ worker, onClose }: { worker: { id: string; name
   const { data: ts, isLoading } = useGetWorkerTimesheet(
     worker.id,
     { from, to, ...(hourlyRate !== null ? { hourlyRate } : {}) },
-    { query: { keepPreviousData: true } as any },
+    { query: { placeholderData: keepPreviousData } as any },
   );
 
   // Team ranking for the same period, to show this worker's position.

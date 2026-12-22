@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { KeyRound } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { logAccess } from "@/lib/supabase";
 import { storeRole } from "@/lib/session";
 import { APP_TAGLINE } from "@/lib/brand";
 import { LogoMark, Wordmark } from "@/components/Logo";
@@ -14,24 +14,16 @@ const ACCESS_CODES: Record<string, string> = {
 export default function LoginPage({ onLogin }: { onLogin: (role: string) => void }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState(false);
-  const [busy, setBusy] = useState(false);
 
-  async function handleSubmit(e: FormEvent) {
+  function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
     const role = ACCESS_CODES[code.trim().toUpperCase()];
     if (!role) {
       setError(true);
       return;
     }
-    setBusy(true);
-    // The access log is best-effort: a Supabase outage (or no signal in the
-    // field) must never keep an operator out of the app.
-    try {
-      await supabase?.from("access_logs").insert({ role });
-    } catch (err) {
-      console.warn("access_logs insert failed:", err);
-    }
+    // Fire-and-forget: the audit log must never delay or block entry.
+    void logAccess(role);
     storeRole(role);
     onLogin(role);
   }
@@ -92,11 +84,11 @@ export default function LoginPage({ onLogin }: { onLogin: (role: string) => void
 
         <button
           type="submit"
-          disabled={busy || !code.trim()}
+          disabled={!code.trim()}
           className="bg-primary text-primary-foreground rounded-xl py-4 font-bold text-lg shadow-lg shadow-primary/25 hover:shadow-primary/40 active:scale-[0.98] transition-all disabled:opacity-50 disabled:shadow-none"
           data-testid="button-login"
         >
-          {busy ? "A entrar…" : "Entrar"}
+          Entrar
         </button>
       </form>
     </div>

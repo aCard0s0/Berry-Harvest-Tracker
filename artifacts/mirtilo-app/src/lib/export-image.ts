@@ -64,14 +64,23 @@ export async function savePngAsPdf(
   pdf.save(filename);
 }
 
-/** Rasterise an inline <svg> onto a white canvas and download it as PNG. */
-export function downloadSvgAsPng(
-  svg: SVGElement,
-  filename: string,
-  width: number,
-  height: number,
-): void {
-  const svgData = new XMLSerializer().serializeToString(svg);
+/**
+ * Rasterise an inline <svg> onto a white canvas and download it as PNG.
+ * The image keeps the SVG's on-screen proportions and is exported at
+ * `scale`× its displayed size so printed badges stay sharp.
+ */
+export function downloadSvgAsPng(svg: SVGElement, filename: string, scale = 4): void {
+  const rect = svg.getBoundingClientRect();
+  const width = Math.round(rect.width * scale);
+  const height = Math.round(rect.height * scale);
+  if (!width || !height) return;
+  // Give the serialised copy explicit dimensions; class-based sizing (w-full)
+  // does not survive outside the document.
+  const clone = svg.cloneNode(true) as SVGElement;
+  clone.setAttribute("width", String(width));
+  clone.setAttribute("height", String(height));
+  if (!clone.getAttribute("xmlns")) clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  const svgData = new XMLSerializer().serializeToString(clone);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;

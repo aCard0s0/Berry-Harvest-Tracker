@@ -1,4 +1,4 @@
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 
 /** Today's date as YYYY-MM-DD in the device's local timezone (never UTC). */
 export function todayISO(): string {
@@ -11,13 +11,24 @@ export function fmtTime(iso: string | null | undefined): string {
   return format(new Date(iso), "HH:mm");
 }
 
-/** dd/MM/yyyy; falls back to the raw input if it cannot be parsed. */
+/**
+ * dd/MM/yyyy; falls back to the raw input if it cannot be parsed.
+ * Uses parseISO so a bare "YYYY-MM-DD" is read as a local date. `new Date()`
+ * reads it as UTC midnight, which shows the previous day west of Greenwich.
+ */
 export function fmtDate(d: string): string {
   try {
-    return format(new Date(d), "dd/MM/yyyy");
+    return format(parseISO(d), "dd/MM/yyyy");
   } catch {
     return d;
   }
+}
+
+/** YYYY-MM-DD for `days` days before today, in local time (DST-safe). */
+export function daysAgoISO(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return format(d, "yyyy-MM-dd");
 }
 
 /**

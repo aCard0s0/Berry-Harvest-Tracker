@@ -21,8 +21,24 @@ interface ScaleContextValue {
   bytesReceived: number;
   /** Timestamp of last byte received (0 if never). */
   lastByteAt: number;
+  /** False when the browser has no Web Serial API (anything but Chrome/Edge). */
+  isSupported: boolean;
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
+}
+
+const isSerialSupported = typeof navigator !== "undefined" && "serial" in navigator;
+
+/** Diagnostics (byte counter, last raw line) are flushed to React at most this often. */
+const DIAGNOSTICS_FLUSH_MS = 250;
+
+/** Set localStorage "mirtilo_scale_debug" = "1" to log every raw line from the scale. */
+function debugLog(...args: unknown[]) {
+  try {
+    if (localStorage.getItem("mirtilo_scale_debug") === "1") console.log(...args);
+  } catch {
+    /* ignore */
+  }
 }
 
 const ScaleContext = createContext<ScaleContextValue | null>(null);
@@ -160,6 +176,30 @@ export function ScaleProvider({ children }: { children: ReactNode }) {
   const readerRef = useRef<any>(null);
   const keepReadingRef = useRef(true);
   const lastParseAtRef = useRef<number>(0);
+  // The scale streams 10+ lines per second. Diagnostics are accumulated in a
+  // ref and flushed on a timer, and identical readings are dropped, so the UI
+  // only re-renders when something the operator can see actually changed.
+  const diagRef = useRef({ bytes: 0, lastByteAt: 0, lastRaw: "", dirty: false });
+
+  const publishReading = useCallback((next: WeightReading) => {
+    lastParseAtRef.current = Date.now();
+    setReading(prev =>
+      prev && prev.weightGrams === next.weightGrams && prev.status === next.status ? prev : next,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (status !== "CONNECTED") return;
+    const id = setInterval(() => {
+      const d = diagRef.current;
+      if (!d.dirty) return;
+      d.dirty = false;
+      setBytesReceived(d.bytes);
+      setLastByteAt(d.lastByteAt);
+      setLastRaw(d.lastRaw);
+    }, DIAGNOSTICS_FLUSH_MS);
+    return () => clearInterval(id);
+  }, [status]);
 
   // Watchdog: when no new valid weight has arrived for >2s while connected,
   // reset display to 0 g. Handles scales that auto-blank at zero or that
@@ -198,9 +238,11 @@ export function ScaleProvider({ children }: { children: ReactNode }) {
         if (done) break;
         if (!value) continue;
 
-        // Track bytes for diagnostics
-        setBytesReceived(prev => prev + value.length);
-        setLastByteAt(Date.now());
+        // Track bytes for diagnostics (flushed to state on a timer)
+        const diag = diagRef.current;
+        diag.bytes += value.length;
+        diag.lastByteAt = Date.now();
+        diag.dirty = true;
 
         buffer += value;
 
@@ -210,73 +252,103 @@ export function ScaleProvider({ children }: { children: ReactNode }) {
         for (let i = 0; i < parts.length - 1; i++) {
           const raw = parts[i];
           if (!raw) continue;
-          // Always log + expose so user can debug unknown formats
-          console.log("[Scale] line:", JSON.stringify(raw));
-          setLastRaw(raw);
+          // Expose the raw line so unknown formats can be debugged on site
+          debugLog("[Scale] line:", JSON.stringify(raw));
+          diag.lastRaw = raw;
           const parsed = parseLine(raw);
-          if (parsed) {
-            lastParseAtRef.current = Date.now();
-            setReading(parsed);
-          }
+          if (parsed) publishReading(parsed);
         }
         buffer = parts[parts.length - 1] ?? "";
 
         // Fallback: some formats only send CR or no terminator at all.
         // If buffer accumulated for >300ms with no terminator, try to parse it as-is.
         if (buffer.length > 200) {
-          console.log("[Scale] flushing buffer:", JSON.stringify(buffer));
-          setLastRaw(buffer);
+          debugLog("[Scale] flushing buffer:", JSON.stringify(buffer));
+          diag.lastRaw = buffer;
           const parsed = parseLine(buffer);
-          if (parsed) {
-            lastParseAtRef.current = Date.now();
-            setReading(parsed);
-          }
+          if (parsed) publishReading(parsed);
           buffer = "";
         }
       }
     } catch (err: any) {
       console.error("[Scale] Read loop error:", err);
-      setError("Erro de leitura serial. Verifique o cabo.");
+      setError("Ligação à balança perdida. Verifique o cabo e volte a ligar.");
       setStatus("ERROR");
+      setReading(null);
+      // Release the port, otherwise the next "Ligar" fails with "port already open".
+      readerRef.current = null;
+      const failedPort = portRef.current;
+      portRef.current = null;
+      try { await failedPort?.close(); } catch {}
     } finally {
       try { reader.releaseLock(); } catch {}
     }
-  }, []);
+  }, [publishReading]);
+
+  /** Open a port and start reading. Shared by manual connect and auto-reconnect. */
+  const openPort = useCallback(async (port: any) => {
+    await port.open({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: "none" });
+
+    // Some Bluetooth-Serial bridges (e.g. SH-B30) do NOT start
+    // forwarding bytes until DTR/RTS are asserted. Set both high.
+    try {
+      await port.setSignals({ dataTerminalReady: true, requestToSend: true });
+    } catch (sigErr) {
+      console.warn("[Scale] setSignals not supported / failed:", sigErr);
+    }
+
+    portRef.current = port;
+    keepReadingRef.current = true;
+    lastParseAtRef.current = Date.now();
+    diagRef.current = { bytes: 0, lastByteAt: 0, lastRaw: "", dirty: false };
+    setBytesReceived(0);
+    setLastByteAt(0);
+    setLastRaw("");
+    setError(null);
+    setStatus("CONNECTED");
+
+    readLoop(port);
+  }, [readLoop]);
 
   const connect = useCallback(async () => {
     try {
-      if (!("serial" in navigator)) {
-        throw new Error("Web Serial API não suportada neste browser (use o Chrome).");
+      if (!isSerialSupported) {
+        throw new Error("Este browser não suporta ligação à balança. Use o Chrome ou o Edge, ou o modo Manual.");
       }
       setStatus("CONNECTING");
       setError(null);
 
       // @ts-ignore
       const port = await navigator.serial.requestPort();
-      await port.open({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: "none" });
-
-      // Some Bluetooth-Serial bridges (e.g. SH-B30) do NOT start
-      // forwarding bytes until DTR/RTS are asserted. Set both high.
-      try {
-        await port.setSignals({ dataTerminalReady: true, requestToSend: true });
-      } catch (sigErr) {
-        console.warn("[Scale] setSignals not supported / failed:", sigErr);
-      }
-
-      portRef.current = port;
-      keepReadingRef.current = true;
-      lastParseAtRef.current = Date.now();
-      setBytesReceived(0);
-      setLastByteAt(0);
-      setStatus("CONNECTED");
-
-      readLoop(port);
+      await openPort(port);
     } catch (err: any) {
-      console.error("[Scale] Connection error:", err);
       setStatus("DISCONNECTED");
-      setError(err?.message || "Falha ao conectar à balança.");
+      // The operator closing the port picker is not an error worth reporting.
+      if (err?.name === "NotFoundError") return;
+      console.error("[Scale] Connection error:", err);
+      setError(err?.message || "Falha ao ligar à balança.");
     }
-  }, [readLoop]);
+  }, [openPort]);
+
+  // Auto-reconnect: if the operator already authorised exactly one port in a
+  // previous session, reopen it on start-up so they don't have to pick it again.
+  useEffect(() => {
+    if (!isSerialSupported) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        // @ts-ignore
+        const ports = await navigator.serial.getPorts();
+        if (cancelled || ports.length !== 1 || portRef.current) return;
+        await openPort(ports[0]);
+      } catch (err) {
+        // Port busy or unplugged: stay disconnected, the button still works.
+        console.warn("[Scale] auto-reconnect skipped:", err);
+        setStatus("DISCONNECTED");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [openPort]);
 
   const disconnect = useCallback(async () => {
     keepReadingRef.current = false;
@@ -289,6 +361,7 @@ export function ScaleProvider({ children }: { children: ReactNode }) {
       portRef.current = null;
     }
     setStatus("DISCONNECTED");
+    setError(null);
     setReading(null);
     setLastRaw("");
     setBytesReceived(0);
@@ -303,7 +376,7 @@ export function ScaleProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const value: ScaleContextValue = { status, reading, error, lastRaw, bytesReceived, lastByteAt, connect, disconnect };
+  const value: ScaleContextValue = { status, reading, error, lastRaw, bytesReceived, lastByteAt, isSupported: isSerialSupported, connect, disconnect };
   return createElement(ScaleContext.Provider, { value }, children);
 }
 

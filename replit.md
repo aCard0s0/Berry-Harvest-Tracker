@@ -97,6 +97,17 @@ Suporta pistolas HID tipo **Iatech BCST-35** (USB ou Bluetooth, modo teclado). D
 - `lib/format.ts` — `todayISO`, `fmtTime`, `fmtHours`, `fmtDate`, `localDateTimeToISO`
 - `lib/api.ts` — `apiUrl()` e chamadas tipadas para endpoints fora do OpenAPI (`/reports/range`, `/attendance/shift/bulk-update`)
 - `lib/export-image.ts` — Captura PNG/PDF (html-to-image e jsPDF carregados a pedido)
+- `lib/supabase.ts` — `logAccess(role)`: registo de acessos, sem bloquear o login (cliente Supabase carregado a pedido)
+- `hooks/use-online.ts` — Estado da ligação; o `Layout` mostra um aviso quando não há internet
+
+## Notas de comportamento (UX)
+
+- O `Layout` é montado uma vez em `App.tsx`; as páginas Entrada/Saída, Ranking e Equipa são carregadas a pedido (`React.lazy`) e pré-carregadas em segundo plano após o login.
+- **Pesar**: trabalhador sem entrada tem botão "Dar entrada agora"; a última caixa registada pode ser anulada ("Anular"); o botão REGISTAR fica fixo acima da navegação; Enter no peso manual regista; o modo (Balança/Manual) é lembrado por dispositivo.
+- **Balança**: religa automaticamente à porta já autorizada (se for só uma); leituras repetidas não provocam re-render; `localStorage.mirtilo_scale_debug = "1"` volta a registar cada linha na consola.
+- **Entrada/Saída**: filtros por estado (Por entrar / No terreno / Já saíram) e pesquisa; "Seleccionar todos" actua só sobre a lista visível.
+- **Ranking**: intervalo de datas validado; ordenar por kg/h deixa quem não tem horas no fim; CSV e separador "Pesagens" referem-se sempre ao primeiro dia do intervalo.
+- **Equipa**: novo trabalhador recebe sugestão do próximo ID livre e abre o cartão QR ao guardar; cartões exportados a 4× para impressão.
 - `use-scale.ts` — Hook Web Serial API (9600 8N1, parser regex `ST,GS:`)
 - `use-qr-scanner.ts` — Hook jsQR para scanner de câmara
 - `use-beep.ts` — Feedback sonoro (sucesso, erro, aviso)

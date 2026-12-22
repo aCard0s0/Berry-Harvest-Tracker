@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { Layout } from "@/components/Layout";
 import { useScale } from "@/hooks/use-scale";
 import { useQRScanner } from "@/hooks/use-qr-scanner";
 import { useBeep } from "@/hooks/use-beep";
@@ -10,12 +9,14 @@ import {
   useListAttendance,
   useUpdateWeighRecord,
   useDeleteWeighRecord,
+  useCheckInWorker,
+  getListAttendanceQueryKey,
 } from "@workspace/api-client-react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   X, User, Scale, AlertCircle, Trash2, CheckCircle2,
-  Keyboard, Usb, ZapOff, ScanLine, LogIn, Pencil, Save, AlertTriangle,
+  Keyboard, Usb, ZapOff, ScanLine, LogIn, Pencil, Save, AlertTriangle, Undo2,
 } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
 import { format } from "date-fns";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
@@ -34,10 +35,25 @@ const MANUAL_SCALE_ID = "MANUAL-MANUAL";
 /** Registering two boxes faster than this asks for confirmation (double-tap guard). */
 const FAST_REPEAT_MS = 15_000;
 
+const MODE_STORAGE_KEY = "mirtilo_weight_mode";
+
+function initialWeightMode(scaleSupported: boolean): WeightMode {
+  if (!scaleSupported) return "manual";
+  try {
+    return localStorage.getItem(MODE_STORAGE_KEY) === "manual" ? "manual" : "scale";
+  } catch {
+    return "scale";
+  }
+}
+
 const isValidGrams = (g: number) => Number.isInteger(g) && g >= MIN_GRAMS && g <= MAX_GRAMS;
 
 export default function WeighingPage() {
-  const { status: scaleStatus, reading, lastRaw, bytesReceived, lastByteAt } = useScale();
+  const {
+    status: scaleStatus, reading, lastRaw, bytesReceived, lastByteAt,
+    isSupported: scaleSupported, connect: connectScale,
+  } = useScale();
+  const queryClient = useQueryClient();
   const beep = useBeep();
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -51,12 +67,16 @@ export default function WeighingPage() {
   const scanInputRef = useRef<HTMLInputElement>(null);
 
   // ── Weight mode ──
-  const [weightMode, setWeightMode] = useState<WeightMode>("scale");
+  const [weightMode, setWeightModeState] = useState<WeightMode>(() => initialWeightMode(scaleSupported));
+  const setWeightMode = (mode: WeightMode) => {
+    setWeightModeState(mode);
+    try { localStorage.setItem(MODE_STORAGE_KEY, mode); } catch { /* ignore */ }
+  };
   const [manualGrams, setManualGrams] = useState("");
   const manualGramsValue = parseInt(manualGrams, 10);
 
   const { data: workers = [] } = useListWorkers();
-  const { data: attendance = [] } = useListAttendance(undefined, {
+  const { data: attendance = [], isSuccess: attendanceLoaded } = useListAttendance(undefined, {
     query: { refetchInterval: 30_000 } as any,
   });
 
@@ -67,6 +87,9 @@ export default function WeighingPage() {
 
   const activeWorker = workers.find(w => w.id === activeWorkerId);
   const activeWorkerCheckedIn = activeWorkerId ? checkedInIds.has(activeWorkerId) : false;
+  // Only warn once attendance has actually loaded, so the red banner does not
+  // flash for a worker who is checked in.
+  const showNotCheckedIn = !!activeWorkerId && attendanceLoaded && !activeWorkerCheckedIn;
 
   const { data: todayRecords = [], refetch: refetchRecords } = useListWeighRecords(
     { workerId: activeWorkerId || undefined, date: todayISO(), limit: 50 },
@@ -74,6 +97,44 @@ export default function WeighingPage() {
   );
 
   const createRecord = useCreateWeighRecord();
+  const checkInWorker = useCheckInWorker();
+
+  // ── One-tap check-in for a worker who has no open shift today ──
+  const handleCheckInNow = async () => {
+    if (!activeWorkerId) return;
+    try {
+      await checkInWorker.mutateAsync({ data: { workerId: activeWorkerId } });
+      await queryClient.invalidateQueries({ queryKey: getListAttendanceQueryKey() });
+      beep("success");
+      toast({ title: "Entrada registada", description: `${activeWorker?.name ?? activeWorkerId} pode pesar.` });
+    } catch (err) {
+      beep("error");
+      const e = err as { data?: { error?: string } | null };
+      toast({ title: "Erro ao registar entrada", description: e?.data?.error ?? "Tente de novo.", variant: "destructive" });
+    }
+  };
+
+  // ── Undo for the box that was just registered ──
+  const [lastRegistered, setLastRegistered] = useState<{
+    id: number;
+    workerName: string;
+    grams: number;
+  } | null>(null);
+
+  const handleUndoLast = async () => {
+    if (!lastRegistered) return;
+    try {
+      await deleteRecord.mutateAsync({ id: lastRegistered.id });
+      beep("warning");
+      toast({ title: "Pesagem anulada", description: `${lastRegistered.grams} g de ${lastRegistered.workerName} foi removida.` });
+      setLastRegistered(null);
+      lastRecordTimeRef.current = 0;
+      await refetchRecords();
+    } catch {
+      beep("error");
+      toast({ title: "Erro ao anular", description: "Tente de novo ou apague no Ranking.", variant: "destructive" });
+    }
+  };
   const updateRecord = useUpdateWeighRecord();
   const deleteRecord = useDeleteWeighRecord();
 
@@ -328,7 +389,7 @@ export default function WeighingPage() {
         weight.source === "scale" ? (reading?.rawLine ?? "") : `${scaleId}:${weight.grams}g`;
 
       const issues = Array.from(pendingIssues);
-      await createRecord.mutateAsync({
+      const created = await createRecord.mutateAsync({
         data: {
           workerId: activeWorkerId,
           weightGrams: weight.grams,
@@ -341,6 +402,11 @@ export default function WeighingPage() {
       });
       beep("success");
       lastRecordTimeRef.current = Date.now();
+      setLastRegistered({
+        id: created.id,
+        workerName: activeWorker?.name ?? activeWorkerId,
+        grams: weight.grams,
+      });
       await refetchRecords();
 
       // Reset workflow for the next worker / next box
@@ -372,7 +438,7 @@ export default function WeighingPage() {
   const isOverload = reading?.status === "OVERLOAD";
 
   return (
-    <Layout>
+    <>
       <div className="p-4 sm:p-6 max-w-3xl mx-auto space-y-6">
 
         {/* ══════ WORKER IDENTIFICATION ══════ */}
@@ -442,11 +508,7 @@ export default function WeighingPage() {
                         <div className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-white rounded-bl-lg" />
                         <div className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-white rounded-br-lg" />
                         {isScanning && (
-                          <motion.div
-                            className="absolute left-2 right-2 h-0.5 bg-primary shadow-[0_0_8px_2px_rgba(var(--primary)/0.8)]"
-                            animate={{ top: ["8%", "92%", "8%"] }}
-                            transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-                          />
+                          <div className="scan-line absolute left-2 right-2 h-0.5 bg-primary shadow-[0_0_8px_2px_hsl(var(--primary)/0.8)]" />
                         )}
                       </div>
                     </div>
@@ -496,21 +558,53 @@ export default function WeighingPage() {
         </div>
 
         {/* ══════ ATTENDANCE WARNING ══════ */}
-        {activeWorkerId && !activeWorkerCheckedIn && (
-          <div className="bg-destructive/10 border border-destructive/30 rounded-2xl p-4 flex items-start gap-3">
+        {showNotCheckedIn && (
+          <div className="bg-destructive/10 border border-destructive/30 rounded-2xl p-4 flex items-start gap-3" role="alert">
             <AlertCircle className="w-5 h-5 text-destructive shrink-0 mt-0.5" />
             <div className="flex-1">
               <p className="font-bold text-destructive">Sem entrada registada para hoje</p>
               <p className="text-sm text-destructive/80 mt-1">
                 Este trabalhador ainda não deu entrada hoje (ou já deu saída). Registe a entrada para poder pesar.
               </p>
-              <Link
-                href="/attendance"
-                className="inline-flex items-center gap-1.5 mt-3 bg-destructive text-destructive-foreground px-4 py-2 rounded-lg text-sm font-bold hover:opacity-90 transition-opacity"
-              >
-                <LogIn className="w-4 h-4" /> Ir para Entradas/Saídas
-              </Link>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-3">
+                <button
+                  onClick={handleCheckInNow}
+                  disabled={checkInWorker.isPending}
+                  className="inline-flex items-center gap-2 bg-success text-success-foreground px-5 py-3 rounded-xl font-bold shadow-md hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
+                  data-testid="button-check-in-now"
+                >
+                  <LogIn className="w-5 h-5" />
+                  {checkInWorker.isPending ? "A registar…" : "Dar entrada agora"}
+                </button>
+                <Link href="/attendance" className="text-sm font-bold text-destructive underline underline-offset-2">
+                  Abrir Entradas/Saídas
+                </Link>
+              </div>
             </div>
+          </div>
+        )}
+
+        {/* ══════ UNDO LAST BOX ══════ */}
+        {lastRegistered && !activeWorkerId && (
+          <div
+            className="bg-success/10 border border-success/30 rounded-2xl p-4 flex items-center gap-3 animate-in fade-in-0 slide-in-from-top-2 duration-300"
+            data-testid="last-registered"
+          >
+            <CheckCircle2 className="w-6 h-6 text-success shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="text-xs font-bold uppercase tracking-wider text-success">Última caixa registada</p>
+              <p className="font-bold text-foreground truncate">
+                {lastRegistered.workerName} · <span className="font-mono">{lastRegistered.grams} g</span>
+              </p>
+            </div>
+            <button
+              onClick={handleUndoLast}
+              disabled={deleteRecord.isPending}
+              className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-card border-2 border-border font-bold text-sm text-foreground hover:bg-muted transition-colors disabled:opacity-50"
+              data-testid="button-undo-last"
+            >
+              <Undo2 className="w-4 h-4" /> Anular
+            </button>
           </div>
         )}
 
@@ -543,7 +637,27 @@ export default function WeighingPage() {
                   <div className="flex flex-col items-center gap-3 py-8 text-muted-foreground">
                     <ZapOff className="w-14 h-14 opacity-30" />
                     <p className="font-semibold">Balança desligada</p>
-                    <p className="text-xs max-w-xs">Ligue a balança FFN Baxtran no botão «Ligar balança» no topo da página</p>
+                    {scaleSupported ? (
+                      <button
+                        onClick={connectScale}
+                        className="mt-1 px-6 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-md shadow-primary/25 active:scale-[0.98] transition-all"
+                        data-testid="button-connect-scale-inline"
+                      >
+                        Ligar balança FFN Baxtran
+                      </button>
+                    ) : (
+                      <>
+                        <p className="text-sm max-w-xs">
+                          Este browser não suporta a ligação à balança. Use o Chrome no tablet, ou introduza o peso à mão.
+                        </p>
+                        <button
+                          onClick={() => setWeightMode("manual")}
+                          className="mt-1 px-6 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-md shadow-primary/25 active:scale-[0.98] transition-all"
+                        >
+                          Usar modo Manual
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
                 {scaleStatus !== "DISCONNECTED" && (
@@ -587,7 +701,7 @@ export default function WeighingPage() {
 
             {/* ── MANUAL ── */}
             {weightMode === "manual" && (
-              <div className="space-y-4">
+              <form className="space-y-4" onSubmit={e => { e.preventDefault(); void handleWeigh(); }}>
                 <p className="text-sm text-muted-foreground text-center">Introduza o peso directamente em gramas</p>
                 <div className="flex gap-3 items-center">
                   <input
@@ -616,7 +730,7 @@ export default function WeighingPage() {
                      "Peso inválido"}
                   </div>
                 )}
-              </div>
+              </form>
             )}
           </div>
         </div>
@@ -648,10 +762,12 @@ export default function WeighingPage() {
         )}
 
         {/* ══════ REGISTER BUTTON ══════ */}
+        {/* Sticky above the bottom nav: always reachable without scrolling. */}
         <button
           onClick={handleWeigh}
           disabled={!canWeigh}
-          className={`w-full py-7 rounded-2xl font-display font-black text-2xl sm:text-3xl transition-all duration-300 shadow-xl ${
+          data-testid="button-register"
+          className={`${activeWorkerId ? "sticky bottom-[5.5rem] z-20" : ""} w-full py-6 rounded-2xl font-display font-black text-2xl sm:text-3xl transition-all duration-300 shadow-xl ${
             canWeigh
               ? "bg-success text-success-foreground shadow-success/30 hover:shadow-success/50 active:scale-[0.99] active:shadow-md"
               : "bg-muted text-muted-foreground cursor-not-allowed shadow-none"
@@ -668,7 +784,12 @@ export default function WeighingPage() {
         {activeWorkerId && (
           <div className="bg-card rounded-2xl shadow-sm border border-border p-6">
             <div className="flex justify-between items-end mb-4">
-              <h3 className="font-bold text-foreground">Registos de Hoje</h3>
+              <h3 className="font-bold text-foreground">
+                Registos de Hoje
+                <span className="ml-2 text-sm font-medium text-muted-foreground">
+                  {todayRecords.length} {todayRecords.length === 1 ? "caixa" : "caixas"}
+                </span>
+              </h3>
               <div className="text-right">
                 <p className="text-xs text-muted-foreground font-medium uppercase">Total Acumulado</p>
                 <p className="text-lg font-bold text-primary">
@@ -683,15 +804,12 @@ export default function WeighingPage() {
               </div>
             ) : (
               <div className="space-y-3">
-                <AnimatePresence>
                   {todayRecords.map((record) => {
                     const wasEdited = !!record.editedAt;
                     return (
-                      <motion.div
+                      <div
                         key={record.id}
-                        initial={{ opacity: 0, y: -16 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className={`flex items-center justify-between p-4 border rounded-xl transition-colors ${
+                        className={`animate-in fade-in-0 slide-in-from-top-2 duration-300 flex items-center justify-between p-4 border rounded-xl transition-colors ${
                           wasEdited ? "bg-warning/10 border-warning/40" : "bg-background border-border"
                         }`}
                         data-testid={`record-row-${record.id}`}
@@ -745,10 +863,9 @@ export default function WeighingPage() {
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
-                      </motion.div>
+                      </div>
                     );
                   })}
-                </AnimatePresence>
               </div>
             )}
           </div>
@@ -823,7 +940,7 @@ export default function WeighingPage() {
               </div>
           </Modal>
         )}
-    </Layout>
+    </>
   );
 }
 
