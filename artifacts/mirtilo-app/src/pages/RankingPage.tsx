@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useListWeighRecords, useUpdateWeighRecord, useDeleteWeighRecord, type UpdateWeighRecordBody } from "@workspace/api-client-react";
-import { Trophy, Download, Calendar as CalendarIcon, Medal, Filter, ListOrdered, Clock, AlertTriangle, Pencil, Trash2, Camera, FileText, Eye, EyeOff, X } from "lucide-react";
+import { Trophy, Download, Calendar as CalendarIcon, Medal, Filter, ListOrdered, Clock, AlertTriangle, Pencil, Trash2, Camera, FileText, Eye, EyeOff, X, Weight, Package, Users, Euro, Gauge } from "lucide-react";
 import { format, isValid, parseISO } from "date-fns";
 import { keepPreviousData } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
@@ -8,11 +8,15 @@ import { useToast } from "@/hooks/use-toast";
 import { Modal } from "@/components/Modal";
 import { SearchInput } from "@/components/SearchInput";
 import { FilterBar, FilterChips, FilterSummary, ToggleChip } from "@/components/FilterChips";
-import { SortTh, TableEmpty, WorkerCell, workerTdClass, rowActionClass, tableClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { SortTh, TableEmpty, TableSkeleton, WorkerCell, workerTdClass, rowActionClass, tableCardClass, tableClass, tbodyClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { PageHeader, headerButtonNeutral, headerButtonPrimary } from "@/components/PageHeader";
+import { Segmented } from "@/components/Segmented";
+import { StatTile } from "@/components/StatTile";
+import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { buttonPrimary, buttonSecondary, inputClass, labelClass } from "@/components/form";
 import { useSort } from "@/hooks/use-sort";
 import { compareValues, matchesQuery, type SortDir } from "@/lib/search";
 import { QUALITY_ISSUES, QUALITY_LABELS } from "@/lib/quality-issues";
-import { Spinner } from "@/components/Spinner";
 import { QualityBadges } from "@/components/QualityChips";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { buildRankingElement } from "@/components/ranking/ranking-export";
@@ -27,7 +31,7 @@ type OriginFilter = "all" | "scale" | "manual";
 
 const RANK_SORT_DIRS: Partial<Record<RankSortKey, SortDir>> = { name: "asc" };
 const RECORD_SORT_DIRS: Partial<Record<RecordSortKey, SortDir>> = { worker: "asc" };
-const MEDAL_TEXT = ["text-yellow-500", "text-slate-400", "text-amber-700"];
+const MEDAL_BG = ["bg-yellow-400 text-yellow-950", "bg-slate-300 text-slate-800", "bg-amber-600 text-white"];
 
 /** "HH:mm" → minutes since midnight; `fallback` when the field is empty. */
 const toMinutes = (hhmm: string, fallback: number) => {
@@ -51,12 +55,12 @@ const QUICK_RANGES = [
 
 const PERIODS: { key: DayPeriod; label: string }[] = [
   { key: "all", label: "Dia todo" },
-  { key: "morning", label: "Manhã (00–13h)" },
-  { key: "afternoon", label: "Tarde (14–23h)" },
+  { key: "morning", label: "Manhã" },
+  { key: "afternoon", label: "Tarde" },
 ];
 
 const dateInputClass =
-  "w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 font-medium text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20";
+  "w-full h-10 bg-muted/50 border border-transparent rounded-lg pl-9 pr-2 text-sm font-bold text-foreground transition-[background-color,border-color,box-shadow] focus:outline-none focus:bg-background focus:border-primary focus:ring-4 focus:ring-primary/10";
 
 const isDateISO = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && isValid(parseISO(v));
 
@@ -187,6 +191,8 @@ export default function RankingPage() {
 
   const teamHours = useMemo(() => (report?.workers ?? []).reduce((acc, w) => acc + (w.hoursWorked ?? 0), 0), [report]);
   const teamKgPorHora = teamHours > 0 ? (report?.totalKg ?? 0) / teamHours : null;
+  /** Longest bar in the Kg column = the best total on screen. */
+  const maxKg = useMemo(() => Math.max(0, ...sortedWorkers.map(w => w.totalKg ?? 0)), [sortedWorkers]);
 
   const handleExport = () => { window.location.href = apiUrl(`/api/reports/export?date=${dateFrom}`); };
 
@@ -262,69 +268,55 @@ export default function RankingPage() {
   return (
     <>
       {editingRecord && (
-        <Modal onClose={() => setEditingRecord(null)} aria-labelledby="edit-weighing-title" className="max-w-sm p-6 space-y-4">
-            <h2 id="edit-weighing-title" className="text-lg font-bold">Editar Pesagem</h2>
-            <div>
-              <label className="text-sm font-medium text-muted-foreground">Peso (gramas)</label>
+        <Modal onClose={() => setEditingRecord(null)} aria-labelledby="edit-weighing-title" className="max-w-sm p-4 sm:p-5 space-y-3">
+            <h2 id="edit-weighing-title" className="text-xl font-display font-bold">Editar pesagem</h2>
+            <label className="block">
+              <span className={labelClass}>Peso (gramas)</span>
               <input type="number" inputMode="numeric" min={MIN_GRAMS} max={MAX_GRAMS} value={editWeight} onChange={e => setEditWeight(e.target.value)}
-                className="w-full mt-1 border border-border rounded-lg px-4 py-2 text-lg font-mono focus:outline-none focus:border-primary" autoFocus />
-            </div>
-            <div>
-              <label className="text-sm font-medium text-muted-foreground">Data e Hora</label>
+                className={`${inputClass} h-14 text-2xl text-center font-mono`} autoFocus />
+            </label>
+            <label className="block">
+              <span className={labelClass}>Data e hora</span>
               <input type="datetime-local" value={editTimestamp} onChange={e => setEditTimestamp(e.target.value)}
-                className="w-full mt-1 border border-border rounded-lg px-4 py-2 font-mono focus:outline-none focus:border-primary" />
-            </div>
-            <div className="flex gap-3">
-              <button onClick={() => setEditingRecord(null)} className="flex-1 py-2 rounded-lg border border-border font-bold hover:bg-muted/50">Cancelar</button>
-              <button onClick={handleEditSave} disabled={updateRecord.isPending} className="flex-1 py-2 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90 disabled:opacity-50">
+                className={`${inputClass} font-mono`} />
+            </label>
+            <div className="flex gap-2 pt-1">
+              <button onClick={() => setEditingRecord(null)} className={`${buttonSecondary} flex-1`}>Cancelar</button>
+              <button onClick={handleEditSave} disabled={updateRecord.isPending} className={`${buttonPrimary} flex-1`}>
                 {updateRecord.isPending ? "A guardar…" : "Guardar"}
               </button>
             </div>
         </Modal>
       )}
-      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-3">
-        <div className="bg-card p-4 sm:p-6 rounded-2xl border border-border shadow-sm space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="p-3 bg-primary/10 text-primary rounded-xl shrink-0"><Trophy className="w-6 h-6" /></div>
-              <div className="min-w-0">
-                <h1 className="text-2xl font-display font-bold">Ranking</h1>
-                <p className="text-muted-foreground text-sm truncate">
-                  {isSingleDay ? fmtDate(dateFrom) : `${fmtDate(dateFrom)} — ${fmtDate(dateTo)}`}
-                  {isFetching && !isLoading && <span className="ml-2 text-primary">a actualizar…</span>}
-                </p>
-              </div>
-            </div>
-            <div className="flex gap-2 shrink-0">
+      <div className="p-3 sm:p-4 max-w-5xl mx-auto space-y-3 stagger">
+        <PageHeader
+          icon={Trophy}
+          title="Ranking"
+          subtitle={
+            <>
+              {isSingleDay ? fmtDate(dateFrom) : `${fmtDate(dateFrom)} — ${fmtDate(dateTo)}`}
+              {period !== "all" && <> · {period === "morning" ? "manhã (00–13h)" : "tarde (14–23h)"}</>}
+              {isFetching && !isLoading && <span className="ml-2 text-primary animate-pulse">a actualizar…</span>}
+            </>
+          }
+          actions={
+            <>
               <button
                 onClick={handleExport}
                 title={isSingleDay ? "Exportar pesagens em CSV" : `O CSV exporta apenas ${fmtDate(dateFrom)}`}
-                className="flex items-center justify-center gap-2 bg-secondary text-secondary-foreground px-4 py-2.5 rounded-xl font-bold hover:bg-secondary/80 transition-colors"
+                className={headerButtonNeutral}
               >
                 <Download className="w-4 h-4" /><span className="hidden sm:inline">CSV</span>
               </button>
-              <button onClick={() => setShowExportModal(true)} disabled={isLoading || !sortedWorkers.length} className="flex items-center justify-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-xl font-bold hover:bg-primary/90 transition-colors shadow-md disabled:opacity-50 disabled:cursor-not-allowed">
+              <button onClick={() => setShowExportModal(true)} disabled={isLoading || !sortedWorkers.length} className={headerButtonPrimary}>
                 <Camera className="w-4 h-4" /><span className="hidden sm:inline">Partilhar</span>
               </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="block flex-1 min-w-[9.5rem]">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1 block">De</span>
-              <span className="relative block">
-                <CalendarIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-                <input type="date" value={dateFrom} max={todayISO()} onChange={(e) => changeFrom(e.target.value)} className={dateInputClass} />
-              </span>
-            </label>
-            <label className="block flex-1 min-w-[9.5rem]">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1 block">Até</span>
-              <span className="relative block">
-                <CalendarIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-                <input type="date" value={dateTo} min={dateFrom} max={todayISO()} onChange={(e) => changeTo(e.target.value)} className={dateInputClass} />
-              </span>
-            </label>
-            <div className="flex gap-2 flex-wrap">
+            </>
+          }
+        >
+          {/* When: quick ranges first (one tap), exact dates and period beside them. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto" role="group" aria-label="Intervalos rápidos">
               {QUICK_RANGES.map(r => {
                 const active = dateFrom === daysAgoISO(r.from) && dateTo === daysAgoISO(r.to);
                 return (
@@ -332,54 +324,66 @@ export default function RankingPage() {
                     key={r.label}
                     onClick={() => { setDateFrom(daysAgoISO(r.from)); setDateTo(daysAgoISO(r.to)); }}
                     aria-pressed={active}
-                    className={`px-3 py-2.5 text-sm font-bold rounded-xl transition-colors ${active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}
+                    className={`press shrink-0 h-10 px-3.5 text-sm font-bold rounded-full border whitespace-nowrap ${active ? "bg-primary text-primary-foreground border-primary shadow-sm shadow-primary/30" : "bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted/60"}`}
                   >
                     {r.label}
                   </button>
                 );
               })}
             </div>
-          </div>
-
-          <div className="flex gap-2 flex-wrap items-center">
-            <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Período</span>
-            {PERIODS.map(pd => (
-              <button
-                key={pd.key}
-                onClick={() => setPeriod(pd.key)}
-                aria-pressed={period === pd.key}
-                className={`px-3 py-2 text-sm font-bold rounded-xl transition-colors ${period === pd.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}
-              >
-                {pd.label}
-              </button>
-            ))}
+            <div className="flex items-center gap-1.5 flex-1 basis-72 min-w-0">
+              <label className="relative block flex-1 min-w-0">
+                <span className="sr-only">De</span>
+                <CalendarIcon className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                <input type="date" value={dateFrom} max={todayISO()} onChange={(e) => changeFrom(e.target.value)} className={dateInputClass} />
+              </label>
+              <span className="text-muted-foreground text-sm" aria-hidden>→</span>
+              <label className="relative block flex-1 min-w-0">
+                <span className="sr-only">Até</span>
+                <CalendarIcon className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                <input type="date" value={dateTo} min={dateFrom} max={todayISO()} onChange={(e) => changeTo(e.target.value)} className={dateInputClass} />
+              </label>
+            </div>
+            <Segmented<DayPeriod>
+              label="Período do dia"
+              size="sm"
+              className="w-full sm:w-64 h-10 items-center"
+              value={period}
+              onChange={setPeriod}
+              options={PERIODS.map(pd => ({ value: pd.key, label: pd.label }))}
+            />
           </div>
           {period !== "all" && (
-            <p className="text-xs text-muted-foreground">
+            <p className="anim-fade mt-2 text-xs text-muted-foreground">
               Com um período seleccionado, kg e caixas contam só esse período, mas as horas (e por isso kg/h) são do dia inteiro.
             </p>
           )}
-        </div>
+        </PageHeader>
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-          <StatCard label="Total Colhido" value={`${(report?.totalKg ?? 0).toFixed(1) || 0} kg`} />
-          <StatCard label="Total Caixas" value={report?.totalRecords.toString() || "0"} />
-          <StatCard label="Trabalhadores" value={report?.workers.length.toString() || "0"} />
-          <StatCard label="Custo equipa" value={`${(teamHours * TEAM_HOURLY_COST_EUR).toFixed(2)} €`} />
-          <div className="col-span-2 md:col-span-1">
-            <StatCard label="Kg / hora (equipa)" value={teamKgPorHora !== null ? `${(teamKgPorHora ?? 0).toFixed(2)} kg/h` : "—"} highlight />
-          </div>
+          <StatTile icon={<Weight />} label="Total colhido" value={<AnimatedNumber value={report?.totalKg ?? 0} format={v => `${v.toFixed(1)} kg`} />} />
+          <StatTile icon={<Package />} label="Caixas" value={<AnimatedNumber value={report?.totalRecords ?? 0} />} />
+          <StatTile icon={<Users />} label="Trabalhadores" value={<AnimatedNumber value={report?.workers.length ?? 0} />} />
+          <StatTile icon={<Euro />} label="Custo equipa" value={<AnimatedNumber value={teamHours * TEAM_HOURLY_COST_EUR} format={v => `${v.toFixed(2)} €`} />} />
+          <StatTile
+            className="col-span-2 md:col-span-1"
+            icon={<Gauge />}
+            label="Kg / hora (equipa)"
+            value={teamKgPorHora !== null ? <AnimatedNumber value={teamKgPorHora} format={v => `${v.toFixed(2)} kg/h`} /> : "—"}
+            highlight
+          />
         </div>
 
-        <div className="bg-card border border-border rounded-xl p-1 flex gap-1">
-          <button onClick={() => setTab("ranking")} className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg font-bold text-sm transition-colors ${tab === "ranking" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:bg-muted/50"}`}>
-            <Trophy className="w-4 h-4 shrink-0" /> Ranking<span className="hidden sm:inline"> por trabalhador</span>
-          </button>
-          <button onClick={() => setTab("weighings")} className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg font-bold text-sm transition-colors ${tab === "weighings" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:bg-muted/50"}`}>
-            <ListOrdered className="w-4 h-4 shrink-0" /> Pesagens<span className="hidden sm:inline">{isSingleDay ? " do dia" : ` de ${fmtDate(dateFrom)}`}</span>
-          </button>
-
-        </div>
+        <Segmented<Tab>
+          label="Vista"
+          value={tab}
+          onChange={setTab}
+          testIdPrefix="tab"
+          options={[
+            { value: "ranking", icon: <Trophy className="w-4 h-4 shrink-0" />, label: <>Ranking<span className="hidden sm:inline"> por trabalhador</span></> },
+            { value: "weighings", icon: <ListOrdered className="w-4 h-4 shrink-0" />, label: <>Pesagens<span className="hidden sm:inline">{isSingleDay ? " do dia" : ` de ${fmtDate(dateFrom)}`}</span></> },
+          ]}
+        />
 
         {tab === "ranking" && (
           <>
@@ -407,8 +411,8 @@ export default function RankingPage() {
             >
               <span className="hidden sm:inline">· toque num cabeçalho para ordenar</span>
             </FilterSummary>
-            <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
-              {isLoading ? <div className="p-10 flex justify-center"><Spinner /></div>
+            <div className={tableCardClass}>
+              {isLoading ? <TableSkeleton />
               : reportError ? <TableEmpty><span className="text-destructive font-medium">Não foi possível carregar o ranking. Verifique a ligação e tente de novo.</span></TableEmpty>
               : !report?.workers.length ? <TableEmpty icon={<Trophy />}>Sem pesagens neste intervalo.</TableEmpty>
               : !visibleWorkers.length ? <TableEmpty icon={<Filter />}>Nenhum trabalhador corresponde aos filtros.</TableEmpty>
@@ -428,17 +432,27 @@ export default function RankingPage() {
                         <SortTh sortKey="issues" sort={rankSort} onSort={toggleRankSort} align="center" className="hidden sm:table-cell">Ocor.</SortTh>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className={tbodyClass}>
                       {visibleWorkers.map(({ w, rank }) => (
                         <tr key={w.workerId} className={trClass} data-testid={`ranking-row-${w.workerId}`}>
                           <td className={`${tdClass} text-center`}>
                             {showMedals && rank <= 3
-                              ? <Medal className={`w-5 h-5 mx-auto ${MEDAL_TEXT[rank - 1]}`} aria-label={`${rank}º lugar`} />
+                              ? (
+                                <span className={`anim-pop mx-auto flex items-center justify-center w-7 h-7 rounded-full shadow-sm ${MEDAL_BG[rank - 1]}`} aria-label={`${rank}º lugar`}>
+                                  <Medal className="w-4 h-4" />
+                                </span>
+                              )
                               : <span className="font-bold text-muted-foreground tabular-nums">{rank}</span>}
                           </td>
                           <td className={`${tdClass} ${workerTdClass}`}><WorkerCell name={w.workerName} id={w.workerId} /></td>
                           <td className={`${tdClass} text-right tabular-nums`}>{w.totalCaixas}</td>
-                          <td className={`${tdClass} text-right font-bold text-primary tabular-nums`}>{(w.totalKg ?? 0).toFixed(2)}</td>
+                          <td className={`${tdClass} text-right font-bold text-primary tabular-nums`}>
+                            {(w.totalKg ?? 0).toFixed(2)}
+                            {/* Share of the best total: reads the gap between people without comparing digits. */}
+                            <span className="block h-1 mt-0.5 ml-auto w-14 sm:w-20 rounded-full bg-primary/10 overflow-hidden" aria-hidden>
+                              <span className="anim-grow-x block h-full rounded-full bg-primary" style={{ width: `${maxKg > 0 ? ((w.totalKg ?? 0) / maxKg) * 100 : 0}%` }} />
+                            </span>
+                          </td>
                           <td className={`${tdClass} text-right tabular-nums`}>
                             {w.kgPorHora !== null ? <span className="font-bold text-success">{w.kgPorHora.toFixed(2)}</span> : <span className="text-muted-foreground">—</span>}
                           </td>
@@ -478,7 +492,7 @@ export default function RankingPage() {
                 className="flex-1 basis-48"
                 testId="search-weighings"
               />
-              <div className="flex items-center gap-1 h-10 px-2 rounded-lg border border-border bg-background" title="Intervalo de horas">
+              <div className="flex items-center gap-1 h-10 px-2.5 rounded-lg bg-muted/50 focus-within:bg-background focus-within:ring-4 focus-within:ring-primary/10 transition-[background-color,box-shadow]" title="Intervalo de horas">
                 <Clock className="w-4 h-4 text-muted-foreground shrink-0" />
                 <input type="time" value={hourFrom} onChange={(e) => setHourFrom(e.target.value || "00:00")} aria-label="Desde as" className="bg-transparent font-mono text-sm focus:outline-none" />
                 <span className="text-muted-foreground">–</span>
@@ -511,8 +525,8 @@ export default function RankingPage() {
               <span>· <strong className="text-primary tabular-nums">{filteredTotalKg.toFixed(2)} kg</strong></span>
               {hourRangeInverted && <span className="text-warning-foreground font-medium">· intervalo invertido: a mostrar entre {hourTo} e {hourFrom}</span>}
             </FilterSummary>
-            <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
-              {recordsLoading ? <div className="p-10 flex justify-center"><Spinner /></div>
+            <div className={tableCardClass}>
+              {recordsLoading ? <TableSkeleton />
               : !allRecords.length ? <TableEmpty icon={<ListOrdered />}>Sem pesagens em {fmtDate(dateFrom)}.</TableEmpty>
               : !filteredRecords.length ? <TableEmpty icon={<Filter />}>Nenhuma pesagem corresponde aos filtros.</TableEmpty>
               : (
@@ -527,7 +541,7 @@ export default function RankingPage() {
                         <th className={`${thClass} text-right`}><span className="sr-only">Ações</span></th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className={tbodyClass}>
                       {filteredRecords.map((r) => {
                         const wasEdited = !!r.editedAt;
                         const isManual = !!r.scaleId?.includes("MANUAL");
@@ -577,13 +591,13 @@ export default function RankingPage() {
           overlayClassName="bg-black/70 backdrop-blur-md"
         >
             {/* Header */}
-            <div className="flex items-center justify-between p-5 border-b border-border">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
               <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-primary/10 text-primary rounded-xl">
+                <div className="p-2.5 rounded-xl text-primary-foreground bg-gradient-to-br from-[#5b55f5] to-[#2a2399] shadow-md shadow-primary/30">
                   <Camera className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 id="export-title" className="text-lg font-bold">Exportar Resultados</h2>
+                  <h2 id="export-title" className="text-xl font-display font-bold leading-tight">Partilhar resultados</h2>
                   <p className="text-xs text-muted-foreground">{dateFrom === dateTo ? fmtDate(dateFrom) : `${fmtDate(dateFrom)} → ${fmtDate(dateTo)}`}</p>
                 </div>
               </div>
@@ -593,7 +607,7 @@ export default function RankingPage() {
             </div>
 
             {/* Toggle names */}
-            <div className="p-4 border-b border-border flex items-center justify-between">
+            <div className="px-4 py-2.5 border-b border-border flex items-center justify-between">
               <span className="text-sm font-medium text-muted-foreground">Mostrar nomes dos trabalhadores</span>
               <button
                 onClick={() => setShowNames(v => !v)}
@@ -690,28 +704,19 @@ export default function RankingPage() {
             </div>
 
             {/* Actions */}
-            <div className="p-4 border-t border-border flex gap-3">
-              <button onClick={() => setShowExportModal(false)} className="flex-1 py-3 bg-muted text-foreground font-bold rounded-xl hover:bg-muted/80">
+            <div className="p-3 border-t border-border flex gap-2">
+              <button onClick={() => setShowExportModal(false)} className={`${buttonSecondary} flex-1`}>
                 Cancelar
               </button>
-              <button onClick={handleExportImage} className="flex-1 flex items-center justify-center gap-2 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/25 hover:shadow-primary/40">
-                <Camera className="w-5 h-5" /> Imagem
-              </button>
-              <button onClick={handleExportPDF} className="flex-1 flex items-center justify-center gap-2 py-3 bg-secondary text-secondary-foreground font-bold rounded-xl hover:bg-secondary/80">
+              <button onClick={handleExportPDF} className={`${buttonSecondary} flex-1`}>
                 <FileText className="w-5 h-5" /> PDF
+              </button>
+              <button onClick={handleExportImage} className={`${buttonPrimary} flex-1`}>
+                <Camera className="w-5 h-5" /> Imagem
               </button>
             </div>
         </Modal>
       )}
     </>
-  );
-}
-
-function StatCard({ label, value, highlight = false }: { label: string; value: string; highlight?: boolean }) {
-  return (
-    <div className={`border rounded-xl px-3 py-2.5 shadow-sm ${highlight ? "bg-primary/5 border-primary/30" : "bg-card border-border"}`}>
-      <p className={`text-[10px] font-bold uppercase tracking-wider ${highlight ? "text-primary/80" : "text-muted-foreground"}`}>{label}</p>
-      <p className={`text-xl font-display font-bold tabular-nums ${highlight ? "text-primary" : "text-foreground"}`}>{value}</p>
-    </div>
   );
 }

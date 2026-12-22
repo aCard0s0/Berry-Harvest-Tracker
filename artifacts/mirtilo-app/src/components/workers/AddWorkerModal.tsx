@@ -65,8 +65,8 @@ export function AddWorkerModal({
   };
 
   return (
-    <Modal onClose={onClose} aria-labelledby="add-worker-title" className="p-6">
-      <h2 id="add-worker-title" className="text-2xl font-display font-bold mb-6">Novo Trabalhador</h2>
+    <Modal onClose={onClose} aria-labelledby="add-worker-title" className="p-4 sm:p-5">
+      <h2 id="add-worker-title" className="text-2xl font-display font-bold mb-4">Novo Trabalhador</h2>
       <form onSubmit={handleSubmit} className="space-y-4">
         <label className="block text-sm font-bold text-muted-foreground">
           ID (Identificador Único)
@@ -97,18 +97,18 @@ export function AddWorkerModal({
             onChange={e => setName(e.target.value)}
             placeholder="Nome do trabalhador"
             autoComplete="off"
-            className="mt-1 w-full bg-background border-2 border-border rounded-xl px-4 py-3 font-normal text-foreground focus:border-primary focus:outline-none"
+            className="mt-1 w-full bg-background border-2 border-border rounded-xl px-4 py-3 font-normal text-foreground focus:border-primary focus:outline-none focus:ring-4 focus:ring-primary/10 transition-[border-color,box-shadow]"
             data-testid="input-new-worker-name"
           />
         </label>
-        <div className="flex gap-3 pt-4">
-          <button type="button" onClick={onClose} className="flex-1 py-3 bg-muted text-muted-foreground font-bold rounded-xl hover:bg-muted/80">
+        <div className="flex gap-2 pt-2">
+          <button type="button" onClick={onClose} className="press flex-1 py-3 bg-muted text-muted-foreground font-bold rounded-xl hover:bg-muted/80">
             Cancelar
           </button>
           <button
             type="submit"
             disabled={createWorker.isPending || idTaken || !normalizedId || !name.trim()}
-            className="flex-1 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/25 hover:shadow-primary/40 disabled:opacity-50"
+            className="press flex-1 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/25 hover:shadow-primary/40 disabled:opacity-50"
           >
             {createWorker.isPending ? "A guardar…" : "Guardar e ver cartão"}
           </button>
