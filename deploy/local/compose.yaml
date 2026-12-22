@@ -1,0 +1,47 @@
+# docker compose -f deploy/local/compose.yaml up -d --build
+name: mirtilo-local
+
+x-build: &build
+  context: ../..
+  dockerfile: deploy/local/Dockerfile
+  args:
+    SUPABASE_URL: ${SUPABASE_URL:-http://localhost:8080}
+    SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-local-placeholder}
+
+x-db-url: &db-url
+  DATABASE_URL: postgres://mirtilo:mirtilo@db:5432/mirtilo
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: mirtilo
+      POSTGRES_PASSWORD: mirtilo
+      POSTGRES_DB: mirtilo
+    volumes: [db-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -U mirtilo -h 127.0.0.1
+      interval: 2s
+      retries: 30
+
+  migrate:
+    platform: linux/amd64
+    build: { <<: *build, target: deps }
+    command: pnpm --filter @workspace/db run push
+    environment: *db-url
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    build: { <<: *build, target: api }
+    environment: *db-url
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  web:
+    build: { <<: *build, target: web }
+    ports: ["127.0.0.1:8080:80"]
+    depends_on: [api]
+
+volumes:
+  db-data:
