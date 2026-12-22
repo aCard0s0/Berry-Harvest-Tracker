@@ -63,7 +63,7 @@ export function Modal({
         aria-modal="true"
         data-state="open"
         className={cn(
-          "bg-card w-full max-w-md rounded-2xl shadow-2xl animate-in fade-in-0 zoom-in-95 duration-200",
+          "bg-card w-full max-w-md rounded-2xl shadow-2xl anim-sheet",
           className,
         )}
         onClick={e => e.stopPropagation()}

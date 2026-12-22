@@ -71,7 +71,7 @@ export function ShiftEditorModal({
   };
 
   return (
-    <Modal onClose={onClose} aria-labelledby="shift-editor-title" className="max-w-sm p-6 space-y-4" overlayClassName="z-[60]">
+    <Modal onClose={onClose} aria-labelledby="shift-editor-title" className="max-w-sm p-4 sm:p-5 space-y-3" overlayClassName="z-[60]">
       <h2 id="shift-editor-title" className="text-lg font-bold">
         {draft.mode === "create" ? "Adicionar Turno" : "Editar Turno"}
       </h2>

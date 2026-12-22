@@ -34,7 +34,7 @@ export function SearchInput({
         placeholder={placeholder}
         aria-label={label}
         data-testid={testId}
-        className="w-full h-10 bg-background border border-border rounded-lg pl-9 pr-9 text-sm font-medium placeholder:font-normal focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-colors"
+        className="w-full h-10 bg-muted/50 border border-transparent rounded-lg pl-9 pr-9 text-sm font-medium placeholder:font-normal focus:outline-none focus:bg-background focus:border-primary focus:ring-4 focus:ring-primary/10 transition-[background-color,border-color,box-shadow]"
       />
       {value && (
         <button

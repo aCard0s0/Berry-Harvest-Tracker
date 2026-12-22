@@ -8,7 +8,7 @@ import {
   useDeleteAttendanceShift,
 } from "@workspace/api-client-react";
 import {
-  LogIn, LogOut, Users, Clock, CheckCircle2, Circle, Hourglass, RefreshCw, CheckSquare, Square,
+  LogIn, LogOut, Users, Clock, RefreshCw, CheckSquare, Square,
   Plus, Pencil, Trash2, X, Calendar as CalendarIcon, CalendarClock, Search,
 } from "lucide-react";
 import { format } from "date-fns";
@@ -23,10 +23,12 @@ import { toggleInSet } from "@/components/QualityChips";
 import { bulkUpdateShifts, errorMessage } from "@/lib/api";
 import { fmtHours, fmtTime, localDateTimeToISO, todayISO } from "@/lib/format";
 import { Link } from "wouter";
-import { Spinner } from "@/components/Spinner";
 import { SearchInput } from "@/components/SearchInput";
 import { FilterBar, FilterChips, FilterSummary } from "@/components/FilterChips";
-import { SortTh, TableEmpty, WorkerCell, workerTdClass, rowActionClass, tableClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { SortTh, TableEmpty, TableSkeleton, WorkerCell, workerTdClass, rowActionClass, tableCardClass, tableClass, tbodyClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { PageHeader, headerButtonSoft, headerIconButton } from "@/components/PageHeader";
+import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { buttonPrimary, buttonSecondary, inputClass, labelClass } from "@/components/form";
 import { useSort } from "@/hooks/use-sort";
 import { compareValues, matchesQuery, type SortDir } from "@/lib/search";
 
@@ -52,6 +54,7 @@ export default function AttendancePage() {
   const confirm = useConfirm();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState<"in" | "out" | null>(null);
+  const [rowBusy, setRowBusy] = useState<string | null>(null);
 
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [shiftDate, setShiftDate] = useState(todayISO());
@@ -140,7 +143,26 @@ export default function AttendancePage() {
     });
   };
 
-  const today = format(new Date(), "EEEE, d 'de' MMMM yyyy", { locale: pt });
+  const todayRaw = format(new Date(), "EEEE, d 'de' MMMM yyyy", { locale: pt });
+  const today = todayRaw.charAt(0).toUpperCase() + todayRaw.slice(1);
+  const pct = (n: number) => (stats.total > 0 ? `${(n / stats.total) * 100}%` : "0%");
+
+  /** One-tap entry/exit for a single worker, straight from their row. */
+  const quickPunch = async (workerId: string, workerName: string, kind: "in" | "out") => {
+    setRowBusy(workerId);
+    try {
+      if (kind === "in") await checkInAll.mutateAsync({ data: { workerIds: [workerId] } });
+      else await checkOutAll.mutateAsync({ data: { workerIds: [workerId] } });
+      beep("success");
+      await refetch();
+      toast({ title: kind === "in" ? "Entrada registada" : "Saída registada", description: workerName });
+    } catch {
+      beep("error");
+      toast({ title: kind === "in" ? "Erro ao registar entrada" : "Erro ao registar saída", variant: "destructive" });
+    } finally {
+      setRowBusy(null);
+    }
+  };
 
   const toggle = (workerId: string) => setSelected(prev => toggleInSet(prev, workerId));
 
@@ -298,45 +320,64 @@ export default function AttendancePage() {
 
   return (
     <>
-      <div className="p-4 sm:p-6 max-w-3xl mx-auto space-y-3 pb-32">
-        {/* Header */}
-        <div className="bg-card rounded-2xl shadow-sm border border-border p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h1 className="text-xl sm:text-2xl font-display font-bold text-foreground flex items-center gap-2 whitespace-nowrap">
-                <Clock className="text-primary w-6 h-6 shrink-0" /> Entradas / Saídas
-              </h1>
-              <p className="text-sm text-muted-foreground first-letter:uppercase mt-1">{today}</p>
-            </div>
-            <div className="flex items-center gap-1">
+      <div className={`p-3 sm:p-4 max-w-5xl mx-auto space-y-3 stagger ${selected.size > 0 ? "pb-24" : ""}`}>
+        <PageHeader
+          icon={Clock}
+          title="Entradas / Saídas"
+          subtitle={today}
+          actions={
+            <>
               <button
                 onClick={() => setShowShiftModal(true)}
-                className="flex items-center gap-2 px-3 py-2 text-sm font-bold text-primary bg-primary/10 rounded-lg hover:bg-primary/20 transition-colors"
+                className={headerButtonSoft}
                 title="Ver e editar turnos"
                 data-testid="button-open-shifts"
               >
                 <CalendarClock className="w-5 h-5" /> Turnos
               </button>
-              <button
-                onClick={() => refetch()}
-                className="p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted/50 transition-colors"
-                title="Actualizar"
-                aria-label="Actualizar"
-              >
+              <button onClick={() => refetch()} className={headerIconButton} title="Actualizar" aria-label="Actualizar">
                 <RefreshCw className={`w-5 h-5 ${isFetching ? "animate-spin" : ""}`} />
               </button>
+            </>
+          }
+        >
+          {/* Who is where, at a glance: the bar is the team, split by state. */}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <div
+              className="flex-1 basis-40 flex h-2.5 rounded-full bg-muted overflow-hidden"
+              role="img"
+              aria-label={`${stats.checkedIn} no terreno, ${stats.done} já saíram, ${stats.pending} por entrar`}
+            >
+              <span className="bg-success transition-[width] duration-700 ease-out" style={{ width: pct(stats.checkedIn) }} />
+              <span className="bg-primary/50 transition-[width] duration-700 ease-out" style={{ width: pct(stats.done) }} />
             </div>
+            <dl className="flex items-center gap-x-4 gap-y-1 flex-wrap text-[13px] text-muted-foreground">
+              <div className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-success" />
+                <dd className="font-display font-bold text-base text-foreground"><AnimatedNumber value={stats.checkedIn} /></dd>
+                <dt>no terreno</dt>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-primary/50" />
+                <dd className="font-display font-bold text-base text-foreground"><AnimatedNumber value={stats.done} /></dd>
+                <dt>já saíram</dt>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-muted-foreground/30" />
+                <dd className="font-display font-bold text-base text-foreground"><AnimatedNumber value={stats.pending} /></dd>
+                <dt>por entrar</dt>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-primary" />
+                <dd className="font-display font-bold text-base text-primary"><AnimatedNumber value={stats.totalHours} format={v => `${v.toFixed(1)} h`} /></dd>
+                <dt>fechadas</dt>
+              </div>
+            </dl>
           </div>
-
-          <p className="text-sm text-muted-foreground">
-            <strong className="text-success">{stats.checkedIn}</strong> no terreno ·{" "}
-            <strong className="text-foreground">{stats.done}</strong> já saíram ·{" "}
-            <strong className="text-primary">{stats.totalHours.toFixed(1)} h</strong> em turnos fechados
-          </p>
-        </div>
+        </PageHeader>
 
         {/* Search + filters (sticky under the header) */}
-        <div className="sticky top-[4.25rem] z-10 space-y-1.5">
+        <div className="sticky top-[4rem] z-10">
           <FilterBar className="shadow-sm">
             <SearchInput
               value={search}
@@ -360,20 +401,15 @@ export default function AttendancePage() {
           noun={["trabalhador", "trabalhadores"]}
           onClear={() => { changeFilter("all"); setSearch(""); }}
         >
-          {selected.size > 0 && (
-            <span>
-              · <strong className="text-primary tabular-nums">{selected.size}</strong> seleccionado{selected.size === 1 ? "" : "s"}{" "}
-              <button type="button" onClick={() => setSelected(new Set())} className="font-bold text-primary hover:underline">
-                (desmarcar)
-              </button>
-            </span>
+          {selected.size === 0 && entries.length > 0 && (
+            <span>· toque numa linha para seleccionar<span className="hidden sm:inline"> vários de uma vez</span></span>
           )}
         </FilterSummary>
 
         {/* Worker list */}
-        <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
+        <div className={tableCardClass}>
           {isLoading ? (
-            <div className="py-10 flex justify-center"><Spinner /></div>
+            <TableSkeleton />
           ) : isError ? (
             <TableEmpty>
               <p className="text-destructive font-medium">Não foi possível carregar as entradas. Verifique a ligação.</p>
@@ -415,7 +451,7 @@ export default function AttendancePage() {
                   <SortTh sortKey="hours" sort={entrySort} onSort={toggleEntrySort} align="right" className="hidden sm:table-cell">Horas</SortTh>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className={tbodyClass}>
                 {visibleEntries.map((e) => {
                   const status = entryStatus(e);
                   const isChecked = selected.has(e.workerId);
@@ -438,19 +474,45 @@ export default function AttendancePage() {
                       <td className={`${tdClass} pr-0`}>
                         <span className="flex items-center justify-center w-8 h-8">
                           {isChecked
-                            ? <CheckSquare className="w-5 h-5 text-primary" />
-                            : <Square className="w-5 h-5 text-muted-foreground" />}
+                            ? <CheckSquare key="on" className="anim-pop w-5 h-5 text-primary" />
+                            : <Square className="w-5 h-5 text-muted-foreground/70" />}
                         </span>
                       </td>
                       <td className={`${tdClass} ${workerTdClass}`}>
                         <WorkerCell
                           name={e.workerName}
                           id={e.workerId}
-                          leading={<span className={`shrink-0 w-2.5 h-2.5 rounded-full ${STATUS_DOT[status]}`} title={STATUS_LABEL[status]} />}
+                          leading={<span className={`shrink-0 w-2.5 h-2.5 rounded-full ${STATUS_DOT[status]} ${status === "in" ? "pulse-ring" : ""}`} title={STATUS_LABEL[status]} />}
                         />
                       </td>
-                      <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>{fmtTime(e.checkInAt)}</td>
-                      <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>{fmtTime(e.checkOutAt)}</td>
+                      <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>
+                        {status === "pending" ? (
+                          <button
+                            onClick={ev => { ev.stopPropagation(); void quickPunch(e.workerId, e.workerName, "in"); }}
+                            onKeyDown={ev => ev.stopPropagation()}
+                            disabled={rowBusy === e.workerId || bulkBusy !== null}
+                            className="press font-sans inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-xs font-bold bg-success/12 text-success border border-success/30 hover:bg-success hover:text-success-foreground disabled:opacity-50"
+                            aria-label={`Registar entrada de ${e.workerName}`}
+                            data-testid={`button-quick-in-${e.workerId}`}
+                          >
+                            <LogIn className="w-3.5 h-3.5" /> Entrar
+                          </button>
+                        ) : fmtTime(e.checkInAt)}
+                      </td>
+                      <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>
+                        {status === "in" ? (
+                          <button
+                            onClick={ev => { ev.stopPropagation(); void quickPunch(e.workerId, e.workerName, "out"); }}
+                            onKeyDown={ev => ev.stopPropagation()}
+                            disabled={rowBusy === e.workerId || bulkBusy !== null}
+                            className="press font-sans inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-xs font-bold bg-card text-foreground border border-border hover:bg-foreground hover:text-background hover:border-foreground disabled:opacity-50"
+                            aria-label={`Registar saída de ${e.workerName}`}
+                            data-testid={`button-quick-out-${e.workerId}`}
+                          >
+                            <LogOut className="w-3.5 h-3.5" /> Sair
+                          </button>
+                        ) : status === "pending" ? <span className="text-muted-foreground/50">—</span> : fmtTime(e.checkOutAt)}
+                      </td>
                       <td className={`${tdClass} text-right font-bold text-primary tabular-nums hidden sm:table-cell`}>
                         {e.hoursWorked !== null ? fmtShiftHours(e.hoursWorked) : <span className="font-normal text-muted-foreground">—</span>}
                       </td>
@@ -463,33 +525,41 @@ export default function AttendancePage() {
         </div>
       </div>
 
-      {/* Sticky action bar */}
-      <div className="fixed bottom-20 left-0 right-0 z-30 px-4 pointer-events-none">
-        <div className={`max-w-3xl mx-auto rounded-2xl border-2 shadow-2xl backdrop-blur-xl transition-all ${
-          selected.size > 0
-            ? "pointer-events-auto bg-card/95 border-primary"
-            : "pointer-events-auto bg-card/95 border-border"
-        }`}>
-          <div className="p-3 grid grid-cols-2 gap-3">
+      {/* Bulk action bar: slides up only while something is selected. */}
+      {selected.size > 0 && (
+        <div className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] left-0 right-0 z-30 px-2 pointer-events-none">
+          <div className="anim-sheet pointer-events-auto max-w-xl mx-auto flex items-center gap-2 p-2 rounded-2xl bg-foreground/95 text-background backdrop-blur-xl shadow-2xl" data-testid="bulk-bar">
+            <button
+              onClick={() => setSelected(new Set())}
+              className="press shrink-0 w-10 h-10 inline-flex items-center justify-center rounded-xl hover:bg-white/10"
+              title="Desmarcar todos"
+              aria-label="Desmarcar todos"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <p className="min-w-0 flex-1 text-sm font-bold leading-tight" aria-live="polite">
+              <span key={selected.size} className="anim-pop inline-block font-display text-lg tabular-nums">{selected.size}</span>{" "}
+              <span className="text-background/70">seleccionado{selected.size === 1 ? "" : "s"}</span>
+            </p>
             <button
               onClick={doCheckInSelected}
-              disabled={selected.size === 0 || bulkBusy !== null}
-              className="flex items-center justify-center gap-2 py-4 bg-success text-success-foreground font-bold rounded-xl shadow-lg shadow-success/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              disabled={bulkBusy !== null}
+              className="press flex items-center justify-center gap-2 h-11 px-3.5 sm:px-5 bg-success text-success-foreground font-bold rounded-xl shadow-lg shadow-success/30 hover:brightness-105 disabled:opacity-50"
             >
               <LogIn className="w-5 h-5" />
-              {bulkBusy === "in" ? "A registar…" : `Entrada (${selected.size})`}
+              {bulkBusy === "in" ? "A registar…" : "Entrada"}
             </button>
             <button
               onClick={doCheckOutSelected}
-              disabled={selected.size === 0 || bulkBusy !== null}
-              className="flex items-center justify-center gap-2 py-4 bg-foreground text-background font-bold rounded-xl shadow-lg hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              disabled={bulkBusy !== null}
+              className="press flex items-center justify-center gap-2 h-11 px-3.5 sm:px-5 bg-background text-foreground font-bold rounded-xl hover:bg-background/90 disabled:opacity-50"
             >
               <LogOut className="w-5 h-5" />
-              {bulkBusy === "out" ? "A registar…" : `Saída (${selected.size})`}
+              {bulkBusy === "out" ? "A registar…" : "Saída"}
             </button>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Shift Modal */}
       {showShiftModal && (
@@ -500,10 +570,10 @@ export default function AttendancePage() {
           overlayClassName="items-stretch sm:items-center p-0 sm:p-4 bg-black/70 backdrop-blur-md overflow-y-auto"
         >
             {/* Header */}
-            <div className="flex items-start justify-between p-5 border-b border-border">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="p-2.5 bg-primary/10 text-primary rounded-xl shrink-0">
-                  <Clock className="w-6 h-6" />
+                <div className="flex items-center justify-center w-10 h-10 rounded-xl shrink-0 text-primary-foreground bg-gradient-to-br from-[#5b55f5] to-[#2a2399] shadow-md shadow-primary/30">
+                  <CalendarClock className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
                   <h2 id="shifts-title" className="text-xl font-display font-bold text-foreground truncate">Turnos do Dia</h2>
@@ -516,21 +586,21 @@ export default function AttendancePage() {
             </div>
 
             {/* Date picker */}
-            <div className="p-5 border-b border-border">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="px-4 py-3 border-b border-border">
+              <div className="flex flex-wrap items-center gap-2">
                 <div className="relative flex-1 basis-full sm:basis-0">
                   <CalendarIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
                   <input
                     type="date"
                     value={shiftDate}
                     onChange={e => setShiftDate(e.target.value)}
-                    className="w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 font-medium focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                    className={`${inputClass} pl-10`}
                   />
                 </div>
                 <button
                   onClick={handleAddShift}
                   disabled={workers.length === 0}
-                  className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 px-4 py-2.5 bg-success text-success-foreground font-bold rounded-xl shadow-lg shadow-success/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40"
+                  className="press inline-flex flex-1 sm:flex-none items-center justify-center gap-2 h-11 px-4 bg-success text-success-foreground font-bold rounded-xl shadow-md shadow-success/25 hover:brightness-105 disabled:opacity-40"
                 >
                   <Plus className="w-4 h-4" /> Adicionar
                 </button>
@@ -542,7 +612,7 @@ export default function AttendancePage() {
                     setBulkEditOpen(true);
                   }}
                   disabled={shifts.length === 0}
-                  className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40"
+                  className={`${buttonPrimary} flex-1 sm:flex-none`}
                 >
                   <Pencil className="w-4 h-4" /> Horários
                 </button>
@@ -622,7 +692,7 @@ export default function AttendancePage() {
                       <th className={`${thClass} px-0 sm:px-3 text-right`}><span className="sr-only">Ações</span></th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className={tbodyClass}>
                     {visibleShifts.map((s) => {
                       const isChecked = selectedShiftIds.has(s.id ?? 0);
                       return (
@@ -670,10 +740,10 @@ export default function AttendancePage() {
         <Modal
           onClose={() => setBulkEditOpen(false)}
           aria-labelledby="bulk-edit-title"
-          className="max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+          className="max-w-lg p-4 sm:p-5 space-y-3 max-h-[90vh] overflow-y-auto"
           overlayClassName="z-[60]"
         >
-            <h2 id="bulk-edit-title" className="text-lg font-bold">Alterar Horários do Dia</h2>
+            <h2 id="bulk-edit-title" className="text-xl font-display font-bold">Alterar horários do dia</h2>
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>Aplica a <strong>{selectedShiftIds.size}</strong> de {shifts.length} turno{shifts.length === 1 ? "" : "s"}</span>
               <button
@@ -715,22 +785,23 @@ export default function AttendancePage() {
                 </tbody>
               </table>
             </div>
-            <div>
-              <label className="text-sm font-medium text-muted-foreground">Nova Entrada</label>
-              <input type="time" value={bulkCheckIn} onChange={e => setBulkCheckIn(e.target.value)}
-                className="w-full mt-1 border border-border rounded-lg px-4 py-2 font-mono focus:outline-none focus:border-primary" />
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className={labelClass}>Nova entrada</span>
+                <input type="time" value={bulkCheckIn} onChange={e => setBulkCheckIn(e.target.value)} className={`${inputClass} font-mono`} />
+              </label>
+              <label className="block">
+                <span className={labelClass}>Nova saída</span>
+                <input type="time" value={bulkCheckOut} onChange={e => setBulkCheckOut(e.target.value)} className={`${inputClass} font-mono`} />
+              </label>
             </div>
-            <div>
-              <label className="text-sm font-medium text-muted-foreground">Nova Saída</label>
-              <input type="time" value={bulkCheckOut} onChange={e => setBulkCheckOut(e.target.value)}
-                className="w-full mt-1 border border-border rounded-lg px-4 py-2 font-mono focus:outline-none focus:border-primary" />
-            </div>
-            <div className="flex gap-3">
-              <button onClick={() => setBulkEditOpen(false)} className="flex-1 py-2 rounded-lg border border-border font-bold hover:bg-muted/50">Cancelar</button>
+            <p className="text-xs text-muted-foreground">Deixe um campo vazio para não o alterar.</p>
+            <div className="flex gap-2">
+              <button onClick={() => setBulkEditOpen(false)} className={`${buttonSecondary} flex-1`}>Cancelar</button>
               <button
                 onClick={handleBulkEdit}
                 disabled={bulkEditBusy}
-                className="flex-1 py-2 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90 disabled:opacity-40"
+                className={`${buttonPrimary} flex-1`}
               >
                 {bulkEditBusy ? "A gravar…" : "Alterar"}
               </button>

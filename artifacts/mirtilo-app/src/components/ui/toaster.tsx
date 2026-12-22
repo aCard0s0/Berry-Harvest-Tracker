@@ -1,3 +1,4 @@
+import { CircleAlert, CircleCheck } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
 import {
   Toast,
@@ -16,7 +17,15 @@ export function Toaster() {
       {toasts.map(function ({ id, title, description, action, ...props }) {
         return (
           <Toast key={id} {...props}>
-            <div className="grid gap-1">
+            <span
+              aria-hidden
+              className={`anim-pop shrink-0 flex items-center justify-center w-9 h-9 rounded-full ${
+                props.variant === "destructive" ? "bg-white/20" : "bg-success/15 text-success"
+              }`}
+            >
+              {props.variant === "destructive" ? <CircleAlert className="w-5 h-5" /> : <CircleCheck className="w-5 h-5" />}
+            </span>
+            <div className="grid gap-0.5 flex-1 min-w-0 !ml-3">
               {title && <ToastTitle>{title}</ToastTitle>}
               {description && (
                 <ToastDescription>{description}</ToastDescription>

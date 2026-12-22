@@ -7,7 +7,6 @@ import {
   getListAttendanceQueryKey,
 } from "@workspace/api-client-react";
 import { Users, Plus, QrCode, Barcode, Search, UserCheck, Clock, Pencil, Power, PowerOff } from "lucide-react";
-import { Spinner } from "@/components/Spinner";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { AddWorkerModal } from "@/components/workers/AddWorkerModal";
 import { EditWorkerModal, type WorkerRow } from "@/components/workers/EditWorkerModal";
@@ -16,7 +15,9 @@ import { TimesheetModal } from "@/components/workers/TimesheetModal";
 import { useToast } from "@/hooks/use-toast";
 import { SearchInput } from "@/components/SearchInput";
 import { FilterBar, FilterChips, FilterSummary } from "@/components/FilterChips";
-import { SortTh, TableEmpty, workerTdClass, rowActionClass, tableClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { SortTh, TableEmpty, TableSkeleton, workerTdClass, rowActionClass, tableCardClass, tableClass, tbodyClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { PageHeader, headerButtonPrimary } from "@/components/PageHeader";
+import { Avatar } from "@/components/Avatar";
 import { useSort } from "@/hooks/use-sort";
 import { compareValues, matchesQuery, type SortDir } from "@/lib/search";
 
@@ -90,26 +91,22 @@ export default function WorkersPage() {
 
   return (
     <>
-      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-3">
-
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div>
-            <h1 className="text-3xl font-display font-bold text-foreground">Equipa</h1>
-            <p className="text-muted-foreground">
-              Gestão de trabalhadores, badges QR e folhas de horas
-              {workers.length > 0 && <> · <strong className="text-foreground">{activeCount}</strong> ativos de {workers.length}</>}
-            </p>
-          </div>
-
-          <button
-            onClick={() => setIsAddOpen(true)}
-            className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-3 rounded-xl font-bold shadow-lg shadow-primary/25 hover:shadow-xl hover:-translate-y-0.5 transition-all"
-          >
-            <Plus className="w-5 h-5" />
-            Adicionar Trabalhador
-          </button>
-        </div>
+      <div className="p-3 sm:p-4 max-w-5xl mx-auto space-y-3 stagger">
+        <PageHeader
+          icon={Users}
+          title="Equipa"
+          subtitle={
+            workers.length > 0
+              ? <><strong className="text-foreground">{activeCount}</strong> ativos de {workers.length} · cartões QR e folhas de horas</>
+              : "Trabalhadores, cartões QR e folhas de horas"
+          }
+          actions={
+            <button onClick={() => setIsAddOpen(true)} className={headerButtonPrimary} data-testid="button-add-worker">
+              <Plus className="w-5 h-5" />
+              Adicionar<span className="hidden sm:inline"> trabalhador</span>
+            </button>
+          }
+        />
 
         {/* Search + filter */}
         <FilterBar>
@@ -141,11 +138,16 @@ export default function WorkersPage() {
         />
 
         {/* Table */}
-        <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
+        <div className={tableCardClass}>
           {isLoading ? (
-            <div className="flex justify-center p-10"><Spinner /></div>
+            <TableSkeleton />
           ) : workers.length === 0 ? (
-            <TableEmpty icon={<Users />}>Ainda não há trabalhadores. Adicione o primeiro.</TableEmpty>
+            <TableEmpty icon={<Users />}>
+              <p>Ainda não há trabalhadores.</p>
+              <button onClick={() => setIsAddOpen(true)} className="press mt-3 inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-primary/10 text-primary font-bold hover:bg-primary/15">
+                <Plus className="w-4 h-4" /> Adicionar o primeiro
+              </button>
+            </TableEmpty>
           ) : filteredWorkers.length === 0 ? (
             <TableEmpty icon={<Search />}>Nenhum trabalhador corresponde à pesquisa ou ao filtro.</TableEmpty>
           ) : (
@@ -159,7 +161,7 @@ export default function WorkersPage() {
                     <th className={`${thClass} text-right`}><span className="sr-only">Ações</span></th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className={tbodyClass}>
                   {filteredWorkers.map(worker => (
                     <tr
                       key={worker.id}
@@ -168,11 +170,16 @@ export default function WorkersPage() {
                     >
                       <td className={`${tdClass} font-mono text-xs font-bold text-muted-foreground hidden sm:table-cell`}>{worker.id}</td>
                       <td className={`${tdClass} ${workerTdClass}`} data-testid={`text-worker-name-${worker.id}`}>
-                        {/* The ID has its own column from sm up; on phones it sits under the name. */}
-                        <span className="block truncate font-bold">
-                          <span className={worker.active ? "text-foreground" : "text-muted-foreground line-through"} title={worker.name}>{worker.name}</span>
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Avatar name={worker.name} id={worker.id} muted={!worker.active} className="hidden sm:inline-flex" />
+                          {/* The ID has its own column from sm up; on phones it sits under the name. */}
+                          <span className="min-w-0">
+                            <span className="block truncate font-bold">
+                              <span className={worker.active ? "text-foreground" : "text-muted-foreground line-through"} title={worker.name}>{worker.name}</span>
+                            </span>
+                            <span className="block sm:hidden text-[11px] leading-tight text-muted-foreground font-mono">{worker.id}</span>
+                          </span>
                         </span>
-                        <span className="block sm:hidden text-[11px] leading-tight text-muted-foreground font-mono">{worker.id}</span>
                       </td>
                       <td className={`${tdClass} px-1 sm:px-3 text-center`}>
                         <button
@@ -182,10 +189,10 @@ export default function WorkersPage() {
                           aria-checked={worker.active}
                           aria-label={`${worker.name}: ${worker.active ? "ativo" : "inativo"}`}
                           title={worker.active ? "Desativar trabalhador" : "Ativar trabalhador"}
-                          className={`inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-2.5 rounded-full text-xs font-bold border transition-colors disabled:opacity-50 ${
+                          className={`press inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-2.5 rounded-full text-xs font-bold border disabled:opacity-50 ${
                             worker.active
                               ? "bg-success/10 border-success/30 text-success hover:bg-success/20"
-                              : "bg-destructive/10 border-destructive/30 text-destructive hover:bg-destructive/20"
+                              : "bg-muted border-border text-muted-foreground hover:bg-muted/70"
                           }`}
                           data-testid={`button-toggle-active-${worker.id}`}
                         >
