@@ -25,6 +25,7 @@ import { QualityChipToggles, QualityBadges, toggleInSet } from "@/components/Qua
 import { Modal } from "@/components/Modal";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { todayISO } from "@/lib/format";
+import { rowActionClass } from "@/components/DataTable";
 
 type WeightMode = "scale" | "manual";
 
@@ -782,8 +783,8 @@ export default function WeighingPage() {
 
         {/* ══════ TODAY'S HISTORY ══════ */}
         {activeWorkerId && (
-          <div className="bg-card rounded-2xl shadow-sm border border-border p-6">
-            <div className="flex justify-between items-end mb-4">
+          <div className="bg-card rounded-2xl shadow-sm border border-border p-4">
+            <div className="flex justify-between items-end mb-3">
               <h3 className="font-bold text-foreground">
                 Registos de Hoje
                 <span className="ml-2 text-sm font-medium text-muted-foreground">
@@ -803,70 +804,65 @@ export default function WeighingPage() {
                 Nenhum registo ainda hoje.
               </div>
             ) : (
-              <div className="space-y-3">
-                  {todayRecords.map((record) => {
-                    const wasEdited = !!record.editedAt;
-                    return (
-                      <div
-                        key={record.id}
-                        className={`animate-in fade-in-0 slide-in-from-top-2 duration-300 flex items-center justify-between p-4 border rounded-xl transition-colors ${
-                          wasEdited ? "bg-warning/10 border-warning/40" : "bg-background border-border"
-                        }`}
-                        data-testid={`record-row-${record.id}`}
-                      >
-                        <div className="min-w-0">
-                          <p className="font-mono text-2xl font-bold text-foreground leading-none">{record.weightGrams} g</p>
-                          <p className="text-xs text-muted-foreground mt-1">
-                            {format(new Date(record.timestamp), "HH:mm:ss")}
-                            {wasEdited && (
-                              <span className="ml-2 text-warning-foreground/80 font-medium">
-                                · editado {format(new Date(record.editedAt as string), "HH:mm")}
-                              </span>
-                            )}
-                          </p>
-                          {record.qualityIssues && record.qualityIssues.length > 0 && (
-                            <div className="flex flex-wrap gap-1 mt-1.5" data-testid={`record-issues-${record.id}`}>
-                              <QualityBadges issues={record.qualityIssues} />
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {wasEdited ? (
-                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-full text-warning-foreground bg-warning/25">
-                              ✎ editado
-                            </span>
-                          ) : (
-                            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                              record.scaleId?.includes("MANUAL")
-                                ? "text-warning-foreground bg-warning/20"
-                                : "text-success bg-success/15"
-                            }`}>
-                              {record.scaleId?.includes("MANUAL") ? "✍ manual" : "⚖ balança"}
-                            </span>
-                          )}
-                          <button
-                            onClick={() => openEdit(record.id, record.weightGrams, record.qualityIssues as string[] | undefined)}
-                            className="p-2 text-muted-foreground hover:text-primary transition-colors rounded-lg hover:bg-primary/10"
-                            data-testid={`button-edit-record-${record.id}`}
-                            title="Editar peso"
-                            aria-label="Editar peso"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteRecord(record.id)}
-                            className="p-2 text-muted-foreground hover:text-destructive transition-colors rounded-lg hover:bg-destructive/10"
-                            data-testid={`button-delete-record-${record.id}`}
-                            title="Apagar"
-                            aria-label="Apagar pesagem"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
+              <ul className="border border-border rounded-xl overflow-hidden divide-y divide-border/60">
+                {todayRecords.map((record) => {
+                  const wasEdited = !!record.editedAt;
+                  const isManual = !!record.scaleId?.includes("MANUAL");
+                  return (
+                    <li
+                      key={record.id}
+                      className={`animate-in fade-in-0 slide-in-from-top-2 duration-300 flex items-center gap-2 pl-3 pr-1 py-1 ${
+                        wasEdited ? "bg-warning/10" : "bg-background"
+                      }`}
+                      data-testid={`record-row-${record.id}`}
+                    >
+                      <span className="font-mono text-sm text-muted-foreground tabular-nums shrink-0">
+                        {format(new Date(record.timestamp), "HH:mm")}
+                      </span>
+                      <span className="font-mono text-lg font-bold text-foreground tabular-nums shrink-0">
+                        {record.weightGrams}<span className="text-xs font-medium text-muted-foreground ml-0.5">g</span>
+                      </span>
+                      <span className="flex flex-wrap items-center gap-1 min-w-0 flex-1" data-testid={`record-issues-${record.id}`}>
+                        <QualityBadges issues={record.qualityIssues} />
+                      </span>
+                      {wasEdited ? (
+                        <span
+                          className="shrink-0 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded text-warning-foreground bg-warning/25"
+                          title={`Editado às ${format(new Date(record.editedAt as string), "HH:mm")}`}
+                        >
+                          ✎ {format(new Date(record.editedAt as string), "HH:mm")}
+                        </span>
+                      ) : (
+                        <span className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                          isManual ? "text-warning-foreground bg-warning/20" : "text-success bg-success/15"
+                        }`}>
+                          {isManual ? "manual" : "balança"}
+                        </span>
+                      )}
+                      <span className="shrink-0 flex">
+                        <button
+                          onClick={() => openEdit(record.id, record.weightGrams, record.qualityIssues as string[] | undefined)}
+                          className={`${rowActionClass} text-muted-foreground hover:text-primary hover:bg-primary/10`}
+                          data-testid={`button-edit-record-${record.id}`}
+                          title="Editar peso"
+                          aria-label="Editar peso"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteRecord(record.id)}
+                          className={`${rowActionClass} text-muted-foreground hover:text-destructive hover:bg-destructive/10`}
+                          data-testid={`button-delete-record-${record.id}`}
+                          title="Apagar"
+                          aria-label="Apagar pesagem"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
         )}
