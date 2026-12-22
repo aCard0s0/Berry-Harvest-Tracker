@@ -6,53 +6,37 @@ import {
   useListAttendanceShifts,
   useCheckInAll,
   useCheckOutAll,
+  useDeleteAttendanceShift,
 } from "@workspace/api-client-react";
 import {
   LogIn, LogOut, Users, Clock, CheckCircle2, Circle, Hourglass, RefreshCw, CheckSquare, Square,
-  Plus, Pencil, Trash2, X, Calendar as CalendarIcon,
+  Plus, Pencil, Trash2, X, Calendar as CalendarIcon, CalendarClock,
 } from "lucide-react";
 import { format } from "date-fns";
+import { pt } from "date-fns/locale";
 import { useToast } from "@/hooks/use-toast";
 import { useBeep } from "@/hooks/use-beep";
 import { useQueryClient } from "@tanstack/react-query";
+import { Modal } from "@/components/Modal";
+import { useConfirm } from "@/components/ConfirmProvider";
+import { ShiftEditorModal, type ShiftDraft } from "@/components/ShiftEditorModal";
+import { toggleInSet } from "@/components/QualityChips";
+import { bulkUpdateShifts, errorMessage } from "@/lib/api";
+import { fmtHours, fmtTime, localDateTimeToISO, todayISO } from "@/lib/format";
 
-function todayISO() {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-function fmtTime(iso: string | null) {
-  if (!iso) return "—";
-  return format(new Date(iso), "HH:mm");
-}
-
-function fmtHours(h: number | null) {
-  if (h === null || h === undefined) return "—";
-  const hh = Math.floor(h);
-  const mm = Math.round((h - hh) * 60);
-  return `${hh}h ${String(mm).padStart(2, "0")}m`;
-}
+const fmtShiftHours = (h: number | null) => fmtHours(h, "long");
 
 export default function AttendancePage() {
   const { toast } = useToast();
   const beep = useBeep();
   const queryClient = useQueryClient();
+  const confirm = useConfirm();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState<"in" | "out" | null>(null);
 
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [shiftDate, setShiftDate] = useState(todayISO());
-  const [editingShift, setEditingShift] = useState<{
-    mode: "edit" | "create";
-    id?: number;
-    workerId: string;
-    date: string;
-    checkIn: string;
-    checkOut: string;
-  } | null>(null);
+  const [shiftDraft, setShiftDraft] = useState<ShiftDraft | null>(null);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [bulkCheckIn, setBulkCheckIn] = useState("");
   const [bulkCheckOut, setBulkCheckOut] = useState("");
@@ -63,7 +47,7 @@ export default function AttendancePage() {
     query: { refetchInterval: 30_000 } as any,
   });
 
-  const { data: shifts = [], refetch: refetchShifts } = useListAttendanceShifts(
+  const { data: shifts = [] } = useListAttendanceShifts(
     { date: shiftDate },
     { query: { enabled: showShiftModal, refetchInterval: 30_000 } as any },
   );
@@ -72,6 +56,7 @@ export default function AttendancePage() {
 
   const checkInAll = useCheckInAll();
   const checkOutAll = useCheckOutAll();
+  const deleteShift = useDeleteAttendanceShift();
 
   const stats = useMemo(() => {
     const total = entries.length;
@@ -81,16 +66,9 @@ export default function AttendancePage() {
     return { total, checkedIn, done, totalHours };
   }, [entries]);
 
-  const today = format(new Date(), "EEEE, dd MMM yyyy");
+  const today = format(new Date(), "EEEE, d 'de' MMMM yyyy", { locale: pt });
 
-  const toggle = (workerId: string) => {
-    setSelected(prev => {
-      const next = new Set(prev);
-      if (next.has(workerId)) next.delete(workerId);
-      else next.add(workerId);
-      return next;
-    });
-  };
+  const toggle = (workerId: string) => setSelected(prev => toggleInSet(prev, workerId));
 
   const allSelected = entries.length > 0 && selected.size === entries.length;
   const toggleAll = () => {
@@ -105,9 +83,12 @@ export default function AttendancePage() {
     const alreadyIn = entries.filter(e => selectedArray.includes(e.workerId) && e.checkInAt && !e.checkOutAt);
     if (alreadyIn.length > 0) {
       const names = alreadyIn.map(e => e.workerName).join(", ");
-      if (!window.confirm(
-        `${alreadyIn.length} j\u00e1 no terreno\n${names}\n\nRegistar nova entrada?`
-      )) return;
+      const ok = await confirm({
+        title: `${alreadyIn.length} já no terreno`,
+        description: `${names}\n\nRegistar nova entrada?`,
+        confirmLabel: "Registar entrada",
+      });
+      if (!ok) return;
     }
 
     setBulkBusy("in");
@@ -132,9 +113,12 @@ export default function AttendancePage() {
     const alreadyOut = entries.filter(e => selectedArray.includes(e.workerId) && e.checkInAt && e.checkOutAt);
     if (alreadyOut.length > 0) {
       const names = alreadyOut.map(e => e.workerName).join(", ");
-      if (!window.confirm(
-        `${alreadyOut.length} j\u00e1 sa\u00edu\n${names}\n\nRegistar nova sa\u00edda?`
-      )) return;
+      const ok = await confirm({
+        title: `${alreadyOut.length} já ${alreadyOut.length === 1 ? "saiu" : "saíram"}`,
+        description: `${names}\n\nRegistar nova saída?`,
+        confirmLabel: "Registar saída",
+      });
+      if (!ok) return;
     }
 
     setBulkBusy("out");
@@ -152,79 +136,70 @@ export default function AttendancePage() {
     }
   };
 
-  const handleEditShift = (shift: { id: number | null; workerId: string; date: string; checkInAt: string | null; checkOutAt: string | null }) => {
-    setEditingShift({
-      mode: "edit",
-      id: shift.id ?? 0,
-      workerId: shift.workerId,
-      date: shift.date,
-      checkIn: shift.checkInAt ? format(new Date(shift.checkInAt), "HH:mm") : "",
-      checkOut: shift.checkOutAt ? format(new Date(shift.checkOutAt), "HH:mm") : "",
-    });
-  };
-
   const handleAddShift = () => {
-    setEditingShift({
-      mode: "create",
-      workerId: workers[0]?.id ?? "",
-      date: shiftDate,
-      checkIn: "",
-      checkOut: "",
-    });
+    setShiftDraft({ mode: "create", workerId: workers[0]?.id ?? "", date: shiftDate });
   };
 
-  const handleShiftSave = async () => {
-    if (!editingShift) return;
-    if (!editingShift.date) {
-      toast({ title: "Data inválida", variant: "destructive" });
-      return;
-    }
-    if (!editingShift.checkIn) {
-      toast({ title: "Entrada obrigatória", variant: "destructive" });
-      return;
-    }
-    try {
-      const payload = {
-        date: editingShift.date,
-        checkInAt: new Date(editingShift.date + "T" + editingShift.checkIn + ":00").toISOString(),
-        checkOutAt: editingShift.checkOut ? new Date(editingShift.date + "T" + editingShift.checkOut + ":00").toISOString() : null,
-      };
-      const url =
-        editingShift.mode === "create"
-          ? import.meta.env.VITE_API_URL + "/api/attendance/shift"
-          : import.meta.env.VITE_API_URL + "/api/attendance/shift/" + editingShift.id;
-      const res = await fetch(url, {
-        method: editingShift.mode === "create" ? "POST" : "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          editingShift.mode === "create" ? { workerId: editingShift.workerId, ...payload } : payload,
-        ),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        toast({ title: body.error ?? "Erro ao guardar", variant: "destructive" });
-        return;
-      }
-      await queryClient.invalidateQueries({ queryKey: ["/api/attendance"] });
-      await queryClient.invalidateQueries({ queryKey: ["/api/attendance/shift"] });
-      setEditingShift(null);
-      toast({ title: editingShift.mode === "create" ? "Turno adicionado" : "Turno atualizado" });
-      await refetch();
-    } catch {
-      toast({ title: "Erro ao guardar", variant: "destructive" });
-    }
-  };
+  const invalidateAttendance = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["/api/attendance"] }),
+      queryClient.invalidateQueries({ queryKey: ["/api/attendance/shift"] }),
+    ]);
 
   const handleDeleteShift = async (id: number) => {
-    if (!window.confirm("Apagar este turno?")) return;
+    const ok = await confirm({ title: "Apagar este turno?", confirmLabel: "Apagar", destructive: true });
+    if (!ok) return;
     try {
-      await fetch(import.meta.env.VITE_API_URL + "/api/attendance/shift/" + id, { method: "DELETE" });
-      await queryClient.invalidateQueries({ queryKey: ["/api/attendance"] });
-      await queryClient.invalidateQueries({ queryKey: ["/api/attendance/shift"] });
+      await deleteShift.mutateAsync({ id });
+      await invalidateAttendance();
       toast({ title: "Turno apagado" });
-      await refetch();
     } catch {
       toast({ title: "Erro ao apagar", variant: "destructive" });
+    }
+  };
+
+  const toggleShift = (id: number) => setSelectedShiftIds(prev => toggleInSet(prev, id));
+  const toggleAllShifts = () => {
+    const all = new Set(shifts.map(s => s.id ?? 0));
+    setSelectedShiftIds(prev => (prev.size === all.size ? new Set() : all));
+  };
+
+  const handleBulkEdit = async () => {
+    const validIds = new Set(shifts.map(s => s.id ?? 0));
+    const ids = Array.from(selectedShiftIds).filter(id => validIds.has(id));
+    if (ids.length === 0) {
+      toast({ title: "Nenhum turno seleccionado", variant: "destructive" });
+      return;
+    }
+    if (!bulkCheckIn && !bulkCheckOut) {
+      toast({ title: "Nada a alterar", variant: "destructive" });
+      return;
+    }
+    const plural = ids.length === 1 ? "" : "s";
+    const ok = await confirm({
+      title: `Alterar horários de ${ids.length} turno${plural}?`,
+      description: `Entrada: ${bulkCheckIn || "—"}\nSaída: ${bulkCheckOut || "—"}`,
+      confirmLabel: "Alterar",
+    });
+    if (!ok) return;
+    setBulkEditBusy(true);
+    try {
+      await bulkUpdateShifts({
+        shiftIds: ids,
+        date: shiftDate,
+        ...(bulkCheckIn ? { checkInAt: localDateTimeToISO(shiftDate, bulkCheckIn) } : {}),
+        ...(bulkCheckOut ? { checkOutAt: localDateTimeToISO(shiftDate, bulkCheckOut) } : {}),
+      });
+      await invalidateAttendance();
+      setBulkEditOpen(false);
+      setBulkCheckIn("");
+      setBulkCheckOut("");
+      setSelectedShiftIds(new Set());
+      toast({ title: "Horários alterados", description: `${ids.length} turno${plural} actualizado${plural}.` });
+    } catch (err) {
+      toast({ title: errorMessage(err, "Erro ao alterar"), variant: "destructive" });
+    } finally {
+      setBulkEditBusy(false);
     }
   };
 
@@ -235,23 +210,25 @@ export default function AttendancePage() {
         <div className="bg-card rounded-2xl shadow-sm border border-border p-6">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h1 className="text-2xl font-display font-bold text-foreground flex items-center gap-2">
-                <Clock className="text-primary w-6 h-6" /> Entradas / Saídas
+              <h1 className="text-xl sm:text-2xl font-display font-bold text-foreground flex items-center gap-2 whitespace-nowrap">
+                <Clock className="text-primary w-6 h-6 shrink-0" /> Entradas / Saídas
               </h1>
-              <p className="text-sm text-muted-foreground capitalize mt-1">{today}</p>
+              <p className="text-sm text-muted-foreground first-letter:uppercase mt-1">{today}</p>
             </div>
             <div className="flex items-center gap-1">
               <button
                 onClick={() => setShowShiftModal(true)}
-                className="p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted/50 transition-colors"
-                title="Ver turnos"
+                className="flex items-center gap-2 px-3 py-2 text-sm font-bold text-primary bg-primary/10 rounded-lg hover:bg-primary/20 transition-colors"
+                title="Ver e editar turnos"
+                data-testid="button-open-shifts"
               >
-                <Users className="w-5 h-5" />
+                <CalendarClock className="w-5 h-5" /> Turnos
               </button>
               <button
                 onClick={() => refetch()}
                 className="p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted/50 transition-colors"
                 title="Actualizar"
+                aria-label="Actualizar"
               >
                 <RefreshCw className={`w-5 h-5 ${isFetching ? "animate-spin" : ""}`} />
               </button>
@@ -276,18 +253,18 @@ export default function AttendancePage() {
         </div>
 
         {/* Selection toolbar */}
-        <div className="bg-card rounded-2xl shadow-sm border border-border p-3 flex items-center justify-between sticky top-2 z-10">
+        <div className="bg-card rounded-2xl shadow-sm border border-border p-3 flex items-center justify-between sticky top-[4.5rem] z-10">
           <button
             onClick={toggleAll}
-            className="flex items-center gap-2 px-3 py-2 text-sm font-bold text-foreground hover:bg-muted/50 rounded-lg transition-colors"
+            className="flex items-center gap-2 px-3 py-2 text-sm font-bold text-foreground hover:bg-muted/50 rounded-lg transition-colors whitespace-nowrap"
           >
             {allSelected
               ? <CheckSquare className="w-5 h-5 text-primary" />
               : <Square className="w-5 h-5 text-muted-foreground" />}
             {allSelected ? "Desmarcar todos" : "Seleccionar todos"}
           </button>
-          <span className="text-sm font-bold text-muted-foreground">
-            {selected.size} de {entries.length} seleccionado{selected.size === 1 ? "" : "s"}
+          <span className="text-sm font-bold text-muted-foreground whitespace-nowrap pr-2">
+            {selected.size} de {entries.length}<span className="hidden sm:inline"> seleccionado{selected.size === 1 ? "" : "s"}</span>
           </span>
         </div>
 
@@ -308,10 +285,17 @@ export default function AttendancePage() {
                 return (
                   <li
                     key={e.workerId}
-                    className={`p-4 flex items-center gap-3 cursor-pointer transition-colors ${
+                    role="checkbox"
+                    aria-checked={isChecked}
+                    aria-label={`${e.workerName} (${e.workerId})`}
+                    tabIndex={0}
+                    className={`p-4 flex items-center gap-3 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-primary ${
                       isChecked ? "bg-primary/5" : "hover:bg-muted/30"
                     }`}
                     onClick={() => toggle(e.workerId)}
+                    onKeyDown={ev => {
+                      if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); toggle(e.workerId); }
+                    }}
                   >
                     {/* Checkbox */}
                     <div className="shrink-0">
@@ -339,7 +323,7 @@ export default function AttendancePage() {
                         <span>Entrada: <strong className="text-foreground">{fmtTime(e.checkInAt)}</strong></span>
                         <span>Saída: <strong className="text-foreground">{fmtTime(e.checkOutAt)}</strong></span>
                         {e.hoursWorked !== null && (
-                          <span>Total: <strong className="text-primary">{fmtHours(e.hoursWorked)}</strong></span>
+                          <span>Total: <strong className="text-primary">{fmtShiftHours(e.hoursWorked)}</strong></span>
                         )}
                       </div>
                     </div>
@@ -362,7 +346,7 @@ export default function AttendancePage() {
             <button
               onClick={doCheckInSelected}
               disabled={selected.size === 0 || bulkBusy !== null}
-              className="flex items-center justify-center gap-2 py-4 bg-success text-white font-bold rounded-xl shadow-lg shadow-success/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex items-center justify-center gap-2 py-4 bg-success text-success-foreground font-bold rounded-xl shadow-lg shadow-success/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <LogIn className="w-5 h-5" />
               {bulkBusy === "in" ? "A registar…" : `Entrada (${selected.size})`}
@@ -381,8 +365,12 @@ export default function AttendancePage() {
 
       {/* Shift Modal */}
       {showShiftModal && (
-        <div className="fixed inset-0 z-50 flex items-stretch sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-md overflow-y-auto">
-          <div className="bg-card w-full max-w-4xl sm:rounded-2xl shadow-2xl flex flex-col max-h-screen sm:max-h-[90vh]">
+        <Modal
+          onClose={() => setShowShiftModal(false)}
+          aria-labelledby="shifts-title"
+          className="max-w-4xl rounded-none sm:rounded-2xl flex flex-col max-h-screen sm:max-h-[90vh]"
+          overlayClassName="items-stretch sm:items-center p-0 sm:p-4 bg-black/70 backdrop-blur-md overflow-y-auto"
+        >
             {/* Header */}
             <div className="flex items-start justify-between p-5 border-b border-border">
               <div className="flex items-center gap-3 min-w-0">
@@ -390,19 +378,19 @@ export default function AttendancePage() {
                   <Clock className="w-6 h-6" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-xl font-display font-bold text-foreground truncate">Turnos do Dia</h2>
+                  <h2 id="shifts-title" className="text-xl font-display font-bold text-foreground truncate">Turnos do Dia</h2>
                   <p className="text-xs text-muted-foreground">Editar entrada/saída de toda a gente</p>
                 </div>
               </div>
-              <button onClick={() => { setShowShiftModal(false); setEditingShift(null); }} className="p-2 hover:bg-muted rounded-lg text-muted-foreground hover:text-foreground shrink-0">
+              <button onClick={() => setShowShiftModal(false)} className="p-2 hover:bg-muted rounded-lg text-muted-foreground hover:text-foreground shrink-0" aria-label="Fechar">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Date picker */}
             <div className="p-5 border-b border-border">
-              <div className="flex items-center gap-3">
-                <div className="relative flex-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative flex-1 basis-full sm:basis-0">
                   <CalendarIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
                   <input
                     type="date"
@@ -414,7 +402,7 @@ export default function AttendancePage() {
                 <button
                   onClick={handleAddShift}
                   disabled={workers.length === 0}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-success text-white font-bold rounded-xl shadow-lg shadow-success/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40"
+                  className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 px-4 py-2.5 bg-success text-success-foreground font-bold rounded-xl shadow-lg shadow-success/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40"
                 >
                   <Plus className="w-4 h-4" /> Adicionar
                 </button>
@@ -426,9 +414,9 @@ export default function AttendancePage() {
                     setBulkEditOpen(true);
                   }}
                   disabled={shifts.length === 0}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary text-white font-bold rounded-xl shadow-lg shadow-primary/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40"
+                  className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/20 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-40"
                 >
-                  <Pencil className="w-4 h-4" /> Horarios
+                  <Pencil className="w-4 h-4" /> Horários
                 </button>
               </div>
             </div>
@@ -452,10 +440,7 @@ export default function AttendancePage() {
                     <tr>
                       <th className="p-3">
                         <button
-                          onClick={() => {
-                            const all = new Set(shifts.map(s => s.id ?? 0));
-                            setSelectedShiftIds(prev => prev.size === all.size ? new Set() : all);
-                          }}
+                          onClick={toggleAllShifts}
                           className="text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1"
                         >
                           {selectedShiftIds.size === shifts.length
@@ -467,7 +452,7 @@ export default function AttendancePage() {
                       <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground">Trabalhador</th>
                       <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Entrada</th>
                       <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Saída</th>
-                      <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right">Horas</th>
+                      <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right hidden sm:table-cell">Horas</th>
                       <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Ações</th>
                     </tr>
                   </thead>
@@ -478,15 +463,11 @@ export default function AttendancePage() {
                         <tr key={s.id} className="border-b border-border/50 hover:bg-muted/20">
                           <td className="p-3">
                             <button
-                              onClick={() => {
-                                setSelectedShiftIds(prev => {
-                                  const next = new Set(prev);
-                                  if (next.has(s.id ?? 0)) next.delete(s.id ?? 0);
-                                  else next.add(s.id ?? 0);
-                                  return next;
-                                });
-                              }}
+                              onClick={() => toggleShift(s.id ?? 0)}
                               className="text-muted-foreground hover:text-foreground"
+                              role="checkbox"
+                              aria-checked={isChecked}
+                              aria-label={`Seleccionar turno de ${s.workerName}`}
                             >
                               {isChecked
                                 ? <CheckSquare className="w-5 h-5 text-primary" />
@@ -500,13 +481,13 @@ export default function AttendancePage() {
                           </td>
                           <td className="p-3 text-center font-mono text-foreground">{fmtTime(s.checkInAt)}</td>
                           <td className="p-3 text-center font-mono text-foreground">{fmtTime(s.checkOutAt)}</td>
-                          <td className="p-3 text-right font-bold text-foreground">{fmtHours(s.hoursWorked)}</td>
+                          <td className="p-3 text-right font-bold text-foreground hidden sm:table-cell">{fmtShiftHours(s.hoursWorked)}</td>
                           <td className="p-3 text-center">
                             <div className="flex items-center justify-center gap-2">
-                              <button onClick={() => handleEditShift(s)} className="p-1.5 rounded-lg hover:bg-primary/10 text-primary transition-colors" title="Editar turno">
+                              <button onClick={() => setShiftDraft({ mode: "edit", id: s.id ?? 0, date: s.date, checkInAt: s.checkInAt, checkOutAt: s.checkOutAt })} className="p-2 rounded-lg hover:bg-primary/10 text-primary transition-colors" title="Editar turno" aria-label="Editar turno">
                                 <Pencil className="w-4 h-4" />
                               </button>
-                              <button onClick={() => handleDeleteShift(s.id ?? 0)} className="p-1.5 rounded-lg hover:bg-destructive/10 text-destructive transition-colors" title="Apagar turno">
+                              <button onClick={() => handleDeleteShift(s.id ?? 0)} className="p-2 rounded-lg hover:bg-destructive/10 text-destructive transition-colors" title="Apagar turno" aria-label="Apagar turno">
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
@@ -518,22 +499,22 @@ export default function AttendancePage() {
                 </table>
               )}
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {/* Bulk Edit Modal */}
       {bulkEditOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-card w-full max-w-lg rounded-2xl shadow-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <h2 className="text-lg font-bold">Alterar Horários do Dia</h2>
+        <Modal
+          onClose={() => setBulkEditOpen(false)}
+          aria-labelledby="bulk-edit-title"
+          className="max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+          overlayClassName="z-[60]"
+        >
+            <h2 id="bulk-edit-title" className="text-lg font-bold">Alterar Horários do Dia</h2>
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>Aplica a <strong>{selectedShiftIds.size}</strong> de {shifts.length} turno{shifts.length === 1 ? "" : "s"}</span>
               <button
-                onClick={() => {
-                  const all = new Set(shifts.map(s => s.id ?? 0));
-                  setSelectedShiftIds(prev => prev.size === all.size ? new Set() : all);
-                }}
+                onClick={toggleAllShifts}
                 className="text-primary font-bold hover:underline"
               >
                 {selectedShiftIds.size === shifts.length ? "Desmarcar todos" : "Seleccionar todos"}
@@ -549,15 +530,11 @@ export default function AttendancePage() {
                       <tr key={s.id} className="border-b border-border/50 hover:bg-muted/20">
                         <td className="p-2">
                           <button
-                            onClick={() => {
-                              setSelectedShiftIds(prev => {
-                                const next = new Set(prev);
-                                if (next.has(s.id ?? 0)) next.delete(s.id ?? 0);
-                                else next.add(s.id ?? 0);
-                                return next;
-                              });
-                            }}
+                            onClick={() => toggleShift(s.id ?? 0)}
                             className="text-muted-foreground hover:text-foreground"
+                            role="checkbox"
+                            aria-checked={isChecked}
+                            aria-label={`Seleccionar turno de ${s.workerName}`}
                           >
                             {isChecked
                               ? <CheckSquare className="w-5 h-5 text-primary" />
@@ -588,101 +565,18 @@ export default function AttendancePage() {
             <div className="flex gap-3">
               <button onClick={() => setBulkEditOpen(false)} className="flex-1 py-2 rounded-lg border border-border font-bold hover:bg-muted/50">Cancelar</button>
               <button
-                onClick={async () => {
-                  const validIds = new Set(shifts.map(s => s.id ?? 0));
-                  const ids = Array.from(selectedShiftIds).filter(id => validIds.has(id));
-                  if (ids.length === 0) {
-                    toast({ title: "Nenhum turno seleccionado", variant: "destructive" });
-                    return;
-                  }
-                  if (!bulkCheckIn && !bulkCheckOut) {
-                    toast({ title: "Nada a alterar", variant: "destructive" });
-                    return;
-                  }
-                  if (!window.confirm(`Alterar horários de ${ids.length} turno${ids.length === 1 ? "" : "s"}?\n\nEntrada: ${bulkCheckIn || "—"}\nSaída: ${bulkCheckOut || "—"}`)) return;
-                  setBulkEditBusy(true);
-                  try {
-                    const body: Record<string, unknown> = {
-                      shiftIds: ids,
-                      date: shiftDate,
-                    };
-                    if (bulkCheckIn) body.checkInAt = new Date(shiftDate + "T" + bulkCheckIn + ":00").toISOString();
-                    if (bulkCheckOut) body.checkOutAt = new Date(shiftDate + "T" + bulkCheckOut + ":00").toISOString();
-                    const res = await fetch(import.meta.env.VITE_API_URL + "/api/attendance/shift/bulk-update", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify(body),
-                    });
-                    if (!res.ok) {
-                      const body = await res.json().catch(() => ({}));
-                      toast({ title: body.error ?? "Erro ao alterar", variant: "destructive" });
-                      return;
-                    }
-                    await queryClient.invalidateQueries({ queryKey: ["/api/attendance"] });
-                    await queryClient.invalidateQueries({ queryKey: ["/api/attendance/shift"] });
-                    setBulkEditOpen(false);
-                    setBulkCheckIn("");
-                    setBulkCheckOut("");
-                    setSelectedShiftIds(new Set());
-                    toast({ title: "Horários alterados", description: `${ids.length} turno${ids.length === 1 ? "" : "s"} actualizado${ids.length === 1 ? "" : "s"}.` });
-                    await refetch();
-                    await refetchShifts();
-                  } catch {
-                    toast({ title: "Erro ao alterar", variant: "destructive" });
-                  } finally {
-                    setBulkEditBusy(false);
-                  }
-                }}
+                onClick={handleBulkEdit}
                 disabled={bulkEditBusy}
                 className="flex-1 py-2 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90 disabled:opacity-40"
               >
-                {bulkEditBusy ? "A gravar..." : "Alterar"}
+                {bulkEditBusy ? "A gravar…" : "Alterar"}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
-      {/* Shift Edit Modal */}
-      {editingShift && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-card w-full max-w-sm rounded-2xl shadow-2xl p-6 space-y-4">
-            <h2 className="text-lg font-bold">{editingShift.mode === "create" ? "Adicionar Turno" : "Editar Turno"}</h2>
-            {editingShift.mode === "create" && (
-              <div>
-                <label className="text-sm font-medium text-muted-foreground">Trabalhador</label>
-                <select
-                  value={editingShift.workerId}
-                  onChange={e => setEditingShift({ ...editingShift, workerId: e.target.value })}
-                  className="w-full mt-1 border border-border rounded-lg px-4 py-2 font-medium focus:outline-none focus:border-primary bg-background"
-                >
-                  {workers.map(w => (
-                    <option key={w.id} value={w.id}>{w.name} ({w.id})</option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div>
-              <label className="text-sm font-medium text-muted-foreground">Dia</label>
-              <input type="date" value={editingShift.date} onChange={e => setEditingShift({ ...editingShift, date: e.target.value })}
-                className="w-full mt-1 border border-border rounded-lg px-4 py-2 font-mono focus:outline-none focus:border-primary" />
-            </div>
-            <div>
-              <label className="text-sm font-medium text-muted-foreground">Entrada</label>
-              <input type="time" value={editingShift.checkIn} onChange={e => setEditingShift({ ...editingShift, checkIn: e.target.value })}
-                className="w-full mt-1 border border-border rounded-lg px-4 py-2 font-mono focus:outline-none focus:border-primary" />
-            </div>
-            <div>
-              <label className="text-sm font-medium text-muted-foreground">Saída</label>
-              <input type="time" value={editingShift.checkOut} onChange={e => setEditingShift({ ...editingShift, checkOut: e.target.value })}
-                className="w-full mt-1 border border-border rounded-lg px-4 py-2 font-mono focus:outline-none focus:border-primary" />
-            </div>
-            <div className="flex gap-3">
-              <button onClick={() => setEditingShift(null)} className="flex-1 py-2 rounded-lg border border-border font-bold hover:bg-muted/50">Cancelar</button>
-              <button onClick={handleShiftSave} className="flex-1 py-2 rounded-lg bg-primary text-primary-foreground font-bold hover:opacity-90">Guardar</button>
-            </div>
-          </div>
-        </div>
+      {shiftDraft && (
+        <ShiftEditorModal draft={shiftDraft} workerOptions={workers} onClose={() => setShiftDraft(null)} />
       )}
     </Layout>
   );

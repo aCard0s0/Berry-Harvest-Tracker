@@ -19,24 +19,28 @@ import { motion, AnimatePresence } from "framer-motion";
 import { format } from "date-fns";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
-import {
-  QUALITY_ISSUES,
-  QUALITY_LABELS,
-  QUALITY_SHORT,
-  QUALITY_CHIP_CLASS,
-  type QualityIssue,
-} from "@/lib/quality-issues";
+import { QUALITY_LABELS, isQualityIssue, type QualityIssue } from "@/lib/quality-issues";
+import { QualityChipToggles, QualityBadges, toggleInSet } from "@/components/QualityChips";
+import { Modal } from "@/components/Modal";
+import { useConfirm } from "@/components/ConfirmProvider";
+import { todayISO } from "@/lib/format";
 
 type WeightMode = "scale" | "manual";
 
 const MIN_GRAMS = 50;
 const MAX_GRAMS = 10000;
 const SCALE_ID = "FFN-BAXTRAN-01";
+const MANUAL_SCALE_ID = "MANUAL-MANUAL";
+/** Registering two boxes faster than this asks for confirmation (double-tap guard). */
+const FAST_REPEAT_MS = 15_000;
+
+const isValidGrams = (g: number) => Number.isInteger(g) && g >= MIN_GRAMS && g <= MAX_GRAMS;
 
 export default function WeighingPage() {
   const { status: scaleStatus, reading, lastRaw, bytesReceived, lastByteAt } = useScale();
   const beep = useBeep();
   const { toast } = useToast();
+  const confirm = useConfirm();
 
   // ── Worker identification ──
   const [activeWorkerId, setActiveWorkerId] = useState<string | null>(null);
@@ -49,6 +53,7 @@ export default function WeighingPage() {
   // ── Weight mode ──
   const [weightMode, setWeightMode] = useState<WeightMode>("scale");
   const [manualGrams, setManualGrams] = useState("");
+  const manualGramsValue = parseInt(manualGrams, 10);
 
   const { data: workers = [] } = useListWorkers();
   const { data: attendance = [] } = useListAttendance(undefined, {
@@ -63,9 +68,8 @@ export default function WeighingPage() {
   const activeWorker = workers.find(w => w.id === activeWorkerId);
   const activeWorkerCheckedIn = activeWorkerId ? checkedInIds.has(activeWorkerId) : false;
 
-  const todayISO = format(new Date(), "yyyy-MM-dd");
   const { data: todayRecords = [], refetch: refetchRecords } = useListWeighRecords(
-    { workerId: activeWorkerId || undefined, date: todayISO, limit: 50 },
+    { workerId: activeWorkerId || undefined, date: todayISO(), limit: 50 },
     { query: { enabled: !!activeWorkerId } as any },
   );
 
@@ -75,13 +79,7 @@ export default function WeighingPage() {
 
   // ── Quality issues for the next box ──
   const [pendingIssues, setPendingIssues] = useState<Set<QualityIssue>>(new Set());
-  const toggleIssue = (k: QualityIssue) => {
-    setPendingIssues(prev => {
-      const next = new Set(prev);
-      if (next.has(k)) next.delete(k); else next.add(k);
-      return next;
-    });
-  };
+  const toggleIssue = (k: QualityIssue) => setPendingIssues(prev => toggleInSet(prev, k));
 
   // ── Edit/delete state for the records list ──
   const [editingRecord, setEditingRecord] = useState<{
@@ -93,9 +91,7 @@ export default function WeighingPage() {
   const [editIssues, setEditIssues] = useState<Set<QualityIssue>>(new Set());
 
   const openEdit = (id: number, weightGrams: number, qualityIssues: string[] | undefined | null) => {
-    const issues = (qualityIssues ?? []).filter((v): v is QualityIssue =>
-      (QUALITY_ISSUES as readonly string[]).includes(v),
-    );
+    const issues = (qualityIssues ?? []).filter(isQualityIssue);
     setEditingRecord({ id, weightGrams, qualityIssues: issues });
     setEditGramsInput(String(Math.round(weightGrams)));
     setEditIssues(new Set(issues));
@@ -108,7 +104,7 @@ export default function WeighingPage() {
   const submitEdit = async () => {
     if (!editingRecord) return;
     const g = parseInt(editGramsInput, 10);
-    if (isNaN(g) || g < MIN_GRAMS || g > MAX_GRAMS) {
+    if (!isValidGrams(g)) {
       beep("error");
       toast({
         title: "Peso inválido",
@@ -133,7 +129,13 @@ export default function WeighingPage() {
   };
 
   const handleDeleteRecord = async (id: number) => {
-    if (!window.confirm("Apagar esta pesagem? Esta acção não pode ser desfeita.")) return;
+    const ok = await confirm({
+      title: "Apagar esta pesagem?",
+      description: "Esta acção não pode ser desfeita.",
+      confirmLabel: "Apagar",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       await deleteRecord.mutateAsync({ id });
       beep("success");
@@ -151,43 +153,51 @@ export default function WeighingPage() {
   const showScannerRef = useRef(false);
   useEffect(() => { showScannerRef.current = showScanner; }, [showScanner]);
 
-  const handleQRScan = useCallback((code: string) => {
-    const cleaned = code.trim().toUpperCase();
-    const worker = workers.find(w => w.id === cleaned);
-    const restartCameraIfOpen = () => {
-      if (!showScannerRef.current) return;
-      setTimeout(() => {
-        // Re-check at fire time — user may have closed the camera meanwhile
-        if (showScannerRef.current) startScannerRef.current();
-      }, 1500);
-    };
-    if (worker && !worker.active) {
+  /**
+   * Resolve a scanned or typed ID to a worker and make them active.
+   * Shared by the camera scanner, the HID gun and the manual input.
+   * Returns whether a worker was selected.
+   */
+  const identifyWorker = useCallback((rawId: string, notFoundTitle: string): boolean => {
+    const id = rawId.trim().toUpperCase();
+    const worker = workers.find(w => w.id === id);
+    if (!worker) {
+      beep("error");
+      toast({
+        title: notFoundTitle,
+        description: `"${id}" não corresponde a nenhum trabalhador.`,
+        variant: "destructive",
+      });
+      return false;
+    }
+    if (!worker.active) {
       beep("error");
       toast({
         title: "Trabalhador inativo",
         description: `${worker.name} (${worker.id}) está inativo. Reative-o em Equipa.`,
         variant: "destructive",
       });
-      restartCameraIfOpen();
+      return false;
+    }
+    beep("success");
+    setActiveWorkerId(worker.id);
+    setPendingIssues(new Set());
+    setManualIdInput("");
+    toast({ title: "Trabalhador identificado", description: `${worker.name} (${worker.id})` });
+    return true;
+  }, [workers, beep, toast]);
+
+  const handleQRScan = useCallback((code: string) => {
+    if (identifyWorker(code, "QR não reconhecido")) {
+      setShowScanner(false);
       return;
     }
-    if (worker) {
-      beep("success");
-      setActiveWorkerId(worker.id);
-      setPendingIssues(new Set());
-      setManualIdInput("");
-      setShowScanner(false);
-      toast({ title: "Trabalhador Identificado", description: `${worker.name} (${worker.id})` });
-    } else {
-      beep("error");
-      toast({
-        title: "QR não reconhecido",
-        description: `"${cleaned}" não corresponde a nenhum trabalhador.`,
-        variant: "destructive",
-      });
-      restartCameraIfOpen();
-    }
-  }, [workers, beep, toast]);
+    // Keep the camera scanning after a bad read, unless it was closed meanwhile.
+    if (!showScannerRef.current) return;
+    setTimeout(() => {
+      if (showScannerRef.current) startScannerRef.current();
+    }, 1500);
+  }, [identifyWorker]);
 
   const { videoRef: qrVideoRef, canvasRef: qrCanvasRef, isScanning, error: scannerError, startScanner, stopScanner } =
     useQRScanner(handleQRScan);
@@ -273,28 +283,8 @@ export default function WeighingPage() {
   // ── Manual ID submit ──
   const handleManualIdSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const id = manualIdInput.trim().toUpperCase();
-    if (!id) return;
-    const worker = workers.find(w => w.id === id);
-    if (worker && !worker.active) {
-      beep("error");
-      toast({
-        title: "Trabalhador inativo",
-        description: `${worker.name} (${worker.id}) está inativo. Reative-o em Equipa.`,
-        variant: "destructive",
-      });
-      return;
-    }
-    if (worker) {
-      beep("success");
-      setActiveWorkerId(worker.id);
-      setPendingIssues(new Set());
-      setManualIdInput("");
-      toast({ title: "Trabalhador Identificado", description: `${worker.name} (${worker.id})` });
-    } else {
-      beep("error");
-      toast({ title: "ID não encontrado", description: `"${id}" não existe.`, variant: "destructive" });
-    }
+    if (!manualIdInput.trim()) return;
+    identifyWorker(manualIdInput, "ID não encontrado");
   };
 
   // ── Weight resolution ──
@@ -304,12 +294,7 @@ export default function WeighingPage() {
         return { grams: reading.weightGrams, source: "scale" };
       return null;
     }
-    if (weightMode === "manual") {
-      const g = parseInt(manualGrams, 10);
-      if (!isNaN(g) && g >= MIN_GRAMS && g <= MAX_GRAMS) return { grams: g, source: "manual" };
-      return null;
-    }
-    return null;
+    return isValidGrams(manualGramsValue) ? { grams: manualGramsValue, source: "manual" } : null;
   };
 
   const handleWeigh = async () => {
@@ -326,14 +311,19 @@ export default function WeighingPage() {
     const weight = getWeightToRegister();
     if (!weight) return;
 
-    const now = Date.now();
-    if (now - lastRecordTimeRef.current < 15000) {
-      if (!window.confirm("Pesagem muito rápida! Certeza que quer registar outra caixa?")) return;
+    if (Date.now() - lastRecordTimeRef.current < FAST_REPEAT_MS) {
+      beep("warning");
+      const ok = await confirm({
+        title: "Pesagem muito rápida",
+        description: `Registou uma caixa há menos de ${FAST_REPEAT_MS / 1000} segundos. Quer mesmo registar outra de ${weight.grams} g?`,
+        confirmLabel: "Registar",
+      });
+      if (!ok) return;
     }
 
     setIsProcessing(true);
     try {
-      const scaleId = weight.source === "scale" ? SCALE_ID : "MANUAL-MANUAL";
+      const scaleId = weight.source === "scale" ? SCALE_ID : MANUAL_SCALE_ID;
       const rawLine =
         weight.source === "scale" ? (reading?.rawLine ?? "") : `${scaleId}:${weight.grams}g`;
 
@@ -365,10 +355,11 @@ export default function WeighingPage() {
       });
     } catch (err: unknown) {
       beep("error");
-      const e = err as { response?: { status?: number; data?: { error?: string } } };
+      // ApiError from the generated client exposes `status` and the parsed body in `data`.
+      const e = err as { status?: number; data?: { error?: string } | null };
       const msg =
-        e?.response?.status === 403
-          ? (e.response?.data?.error ?? "Trabalhador sem entrada para hoje.")
+        e?.status === 403
+          ? (e.data?.error ?? "Trabalhador sem entrada para hoje.")
           : "Verifique a ligação e tente de novo.";
       toast({ title: "Erro ao registar", description: msg, variant: "destructive" });
     } finally {
@@ -413,13 +404,14 @@ export default function WeighingPage() {
                     <input
                       ref={scanInputRef}
                       type="text"
-                      placeholder="ID ou leitura QR (pistola)"
+                      placeholder="ID ou leitura QR"
+                      aria-label="ID do trabalhador ou leitura da pistola QR"
                       value={manualIdInput}
                       onChange={(e) => setManualIdInput(e.target.value.toUpperCase())}
                       autoComplete="off"
                       autoCorrect="off"
                       spellCheck={false}
-                      className="flex-1 bg-background border-2 border-primary rounded-xl px-4 py-3 font-mono uppercase focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all text-lg"
+                      className="flex-1 min-w-0 bg-background border-2 border-primary rounded-xl px-4 py-3 font-mono uppercase placeholder:normal-case placeholder:font-sans focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all text-lg"
                       data-testid="input-worker-id"
                       autoFocus
                     />
@@ -470,6 +462,7 @@ export default function WeighingPage() {
                     <button
                       onClick={() => setShowScanner(false)}
                       className="absolute top-4 right-4 bg-black/50 text-white p-2.5 rounded-full backdrop-blur-sm z-10"
+                      aria-label="Fechar câmara"
                     >
                       <X className="w-5 h-5" />
                     </button>
@@ -493,6 +486,8 @@ export default function WeighingPage() {
               <button
                 onClick={() => { setActiveWorkerId(null); setPendingIssues(new Set()); }}
                 className="bg-white/10 hover:bg-white/20 p-3 rounded-full transition-colors"
+                aria-label="Trocar de trabalhador"
+                title="Trocar de trabalhador"
               >
                 <X className="w-6 h-6" />
               </button>
@@ -547,8 +542,8 @@ export default function WeighingPage() {
                 {scaleStatus === "DISCONNECTED" && (
                   <div className="flex flex-col items-center gap-3 py-8 text-muted-foreground">
                     <ZapOff className="w-14 h-14 opacity-30" />
-                    <p className="font-semibold">Balança desconectada</p>
-                    <p className="text-xs max-w-xs">Ligue a balança FFN Baxtran pelo botão no topo da página</p>
+                    <p className="font-semibold">Balança desligada</p>
+                    <p className="text-xs max-w-xs">Ligue a balança FFN Baxtran no botão «Ligar balança» no topo da página</p>
                   </div>
                 )}
                 {scaleStatus !== "DISCONNECTED" && (
@@ -603,19 +598,22 @@ export default function WeighingPage() {
                     max={MAX_GRAMS}
                     value={manualGrams}
                     onChange={(e) => setManualGrams(e.target.value)}
-                    className="flex-1 text-center text-5xl font-display font-black bg-background border-2 border-border rounded-2xl px-4 py-6 focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all"
+                    aria-label="Peso em gramas"
+                    data-testid="input-manual-grams"
+                    className="flex-1 min-w-0 text-center text-5xl font-display font-black bg-background border-2 border-border rounded-2xl px-4 py-6 focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all"
                   />
                   <span className="text-2xl font-bold text-muted-foreground">g</span>
                 </div>
                 {manualGrams && (
                   <div className={`text-center text-sm font-medium px-4 py-2 rounded-xl ${
-                    parseInt(manualGrams) >= MIN_GRAMS && parseInt(manualGrams) <= MAX_GRAMS
+                    isValidGrams(manualGramsValue)
                       ? "bg-success/10 text-success"
                       : "bg-destructive/10 text-destructive"
                   }`}>
-                    {parseInt(manualGrams) < MIN_GRAMS ? `Peso muito baixo (mín. ${MIN_GRAMS}g)` :
-                     parseInt(manualGrams) > MAX_GRAMS ? `Peso muito alto (máx. ${MAX_GRAMS}g)` :
-                     `✓ ${(parseInt(manualGrams) / 1000).toFixed(3)} kg`}
+                    {manualGramsValue < MIN_GRAMS ? `Peso muito baixo (mín. ${MIN_GRAMS} g)` :
+                     manualGramsValue > MAX_GRAMS ? `Peso muito alto (máx. ${MAX_GRAMS} g)` :
+                     isValidGrams(manualGramsValue) ? `✓ ${(manualGramsValue / 1000).toFixed(3)} kg` :
+                     "Peso inválido"}
                   </div>
                 )}
               </div>
@@ -634,25 +632,7 @@ export default function WeighingPage() {
               Reportar
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {QUALITY_ISSUES.map(k => {
-                const on = pendingIssues.has(k);
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => toggleIssue(k)}
-                    className={`px-2.5 py-1 rounded-full text-xs font-bold border transition-all ${
-                      on
-                        ? `${QUALITY_CHIP_CLASS[k]} ring-2 ring-offset-1 ring-offset-background ring-current`
-                        : "bg-muted/40 text-muted-foreground border-border hover:bg-muted"
-                    }`}
-                    data-testid={`quality-chip-${k.toLowerCase()}`}
-                    aria-pressed={on}
-                  >
-                    {QUALITY_LABELS[k]}
-                  </button>
-                );
-              })}
+              <QualityChipToggles selected={pendingIssues} onToggle={toggleIssue} />
               {pendingIssues.size > 0 && (
                 <button
                   type="button"
@@ -673,14 +653,14 @@ export default function WeighingPage() {
           disabled={!canWeigh}
           className={`w-full py-7 rounded-2xl font-display font-black text-2xl sm:text-3xl transition-all duration-300 shadow-xl ${
             canWeigh
-              ? "bg-gradient-to-b from-success to-emerald-600 text-white shadow-success/30 hover:shadow-success/50 hover:-translate-y-1 active:translate-y-0 active:shadow-md"
+              ? "bg-success text-success-foreground shadow-success/30 hover:shadow-success/50 active:scale-[0.99] active:shadow-md"
               : "bg-muted text-muted-foreground cursor-not-allowed shadow-none"
           }`}
         >
           {isProcessing ? "A REGISTAR…" :
            !activeWorkerId ? "IDENTIFICAR TRABALHADOR" :
            !activeWorkerCheckedIn ? "SEM ENTRADA PARA HOJE" :
-           !weight ? "AGUARDAR LEITURA" :
+           !weight ? (weightMode === "manual" ? "INTRODUZIR PESO" : "AGUARDAR LEITURA") :
            `REGISTAR  ${weight.grams} g`}
         </button>
 
@@ -712,9 +692,7 @@ export default function WeighingPage() {
                         initial={{ opacity: 0, y: -16 }}
                         animate={{ opacity: 1, y: 0 }}
                         className={`flex items-center justify-between p-4 border rounded-xl transition-colors ${
-                          wasEdited
-                            ? "bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800"
-                            : "bg-background border-border"
+                          wasEdited ? "bg-warning/10 border-warning/40" : "bg-background border-border"
                         }`}
                         data-testid={`record-row-${record.id}`}
                       >
@@ -723,39 +701,27 @@ export default function WeighingPage() {
                           <p className="text-xs text-muted-foreground mt-1">
                             {format(new Date(record.timestamp), "HH:mm:ss")}
                             {wasEdited && (
-                              <span className="ml-2 text-amber-700 dark:text-amber-400 font-medium">
+                              <span className="ml-2 text-warning-foreground/80 font-medium">
                                 · editado {format(new Date(record.editedAt as string), "HH:mm")}
                               </span>
                             )}
                           </p>
                           {record.qualityIssues && record.qualityIssues.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-1.5" data-testid={`record-issues-${record.id}`}>
-                              {record.qualityIssues.map(issue => {
-                                if (!(QUALITY_ISSUES as readonly string[]).includes(issue)) return null;
-                                const k = issue as QualityIssue;
-                                return (
-                                  <span
-                                    key={k}
-                                    title={QUALITY_LABELS[k]}
-                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${QUALITY_CHIP_CLASS[k]}`}
-                                  >
-                                    {QUALITY_SHORT[k]}
-                                  </span>
-                                );
-                              })}
+                              <QualityBadges issues={record.qualityIssues} />
                             </div>
                           )}
                         </div>
                         <div className="flex items-center gap-2">
                           {wasEdited ? (
-                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-full text-amber-800 bg-amber-100 dark:bg-amber-900/50 dark:text-amber-300">
+                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-full text-warning-foreground bg-warning/25">
                               ✎ editado
                             </span>
                           ) : (
                             <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
                               record.scaleId?.includes("MANUAL")
-                                ? "text-orange-700 bg-orange-100 dark:bg-orange-900/40 dark:text-orange-300"
-                                : "text-green-700 bg-green-100 dark:bg-green-900/40 dark:text-green-300"
+                                ? "text-warning-foreground bg-warning/20"
+                                : "text-success bg-success/15"
                             }`}>
                               {record.scaleId?.includes("MANUAL") ? "✍ manual" : "⚖ balança"}
                             </span>
@@ -765,6 +731,7 @@ export default function WeighingPage() {
                             className="p-2 text-muted-foreground hover:text-primary transition-colors rounded-lg hover:bg-primary/10"
                             data-testid={`button-edit-record-${record.id}`}
                             title="Editar peso"
+                            aria-label="Editar peso"
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
@@ -773,6 +740,7 @@ export default function WeighingPage() {
                             className="p-2 text-muted-foreground hover:text-destructive transition-colors rounded-lg hover:bg-destructive/10"
                             data-testid={`button-delete-record-${record.id}`}
                             title="Apagar"
+                            aria-label="Apagar pesagem"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -788,20 +756,13 @@ export default function WeighingPage() {
       </div>
 
       {/* ══════ EDIT RECORD MODAL ══════ */}
-      <AnimatePresence>
         {editingRecord && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="bg-card w-full max-w-md rounded-2xl shadow-2xl overflow-hidden"
-            >
-              <div className="bg-amber-500 p-5 text-white flex items-center gap-3">
+          <Modal onClose={closeEdit} aria-labelledby="edit-record-title" className="overflow-hidden">
+              <div className="bg-warning p-5 text-warning-foreground flex items-center gap-3">
                 <Pencil className="w-6 h-6" />
                 <div>
-                  <h3 className="text-xl font-display font-bold">Corrigir Pesagem</h3>
-                  <p className="text-white/80 text-sm">Valor original: {editingRecord.weightGrams} g</p>
+                  <h3 id="edit-record-title" className="text-xl font-display font-bold">Corrigir Pesagem</h3>
+                  <p className="text-warning-foreground/80 text-sm">Valor original: {editingRecord.weightGrams} g</p>
                 </div>
               </div>
 
@@ -829,34 +790,16 @@ export default function WeighingPage() {
                     <AlertTriangle className="w-3.5 h-3.5" /> Ocorrências de qualidade
                   </span>
                   <div className="flex flex-wrap gap-1.5 mt-2">
-                    {QUALITY_ISSUES.map(k => {
-                      const on = editIssues.has(k);
-                      return (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => setEditIssues(prev => {
-                            const next = new Set(prev);
-                            if (next.has(k)) next.delete(k); else next.add(k);
-                            return next;
-                          })}
-                          className={`px-2.5 py-1 rounded-full text-xs font-bold border transition-all ${
-                            on
-                              ? `${QUALITY_CHIP_CLASS[k]} ring-2 ring-offset-1 ring-offset-background ring-current`
-                              : "bg-muted/40 text-muted-foreground border-border hover:bg-muted"
-                          }`}
-                          data-testid={`edit-quality-chip-${k.toLowerCase()}`}
-                          aria-pressed={on}
-                        >
-                          {QUALITY_LABELS[k]}
-                        </button>
-                      );
-                    })}
+                    <QualityChipToggles
+                      selected={editIssues}
+                      onToggle={k => setEditIssues(prev => toggleInSet(prev, k))}
+                      testIdPrefix="edit-quality-chip"
+                    />
                   </div>
                 </div>
 
                 <p className="text-xs text-muted-foreground text-center">
-                  O registo ficará marcado como <span className="font-bold text-amber-600">editado</span> e o valor anterior <strong>não</strong> é mantido.
+                  O registo ficará marcado como <span className="font-bold text-warning-foreground">editado</span> e o valor anterior <strong>não</strong> é mantido.
                 </p>
               </div>
 
@@ -871,17 +814,15 @@ export default function WeighingPage() {
                 <button
                   onClick={submitEdit}
                   disabled={updateRecord.isPending}
-                  className="flex-1 py-3 rounded-xl font-bold bg-amber-500 text-white hover:bg-amber-600 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+                  className="flex-1 py-3 rounded-xl font-bold bg-warning text-warning-foreground hover:bg-warning/85 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
                   data-testid="button-save-edit"
                 >
                   <Save className="w-4 h-4" />
                   {updateRecord.isPending ? "A guardar…" : "Guardar"}
                 </button>
               </div>
-            </motion.div>
-          </div>
+          </Modal>
         )}
-      </AnimatePresence>
     </Layout>
   );
 }
@@ -906,11 +847,11 @@ function ScaleDiagnostics({
     bytesReceived === 0
       ? "bg-destructive animate-pulse"
       : silentForMs > 3000
-        ? "bg-orange-500"
+        ? "bg-warning"
         : "bg-success animate-pulse";
 
   return (
-    <div className="mt-4 px-3 py-2.5 bg-muted/40 rounded-md text-left space-y-1.5" data-testid="scale-diagnostics">
+    <div className="mt-4 px-3 py-2.5 bg-muted/40 rounded-lg text-left space-y-1.5" data-testid="scale-diagnostics">
       <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
         <span className="flex items-center gap-1.5">
           <span className={`w-2 h-2 rounded-full ${dotColour}`} />

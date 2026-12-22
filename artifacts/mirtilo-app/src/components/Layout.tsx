@@ -1,81 +1,129 @@
 import { ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { Scale, Trophy, Users, Usb, Clock } from "lucide-react";
+import { Scale, Trophy, Users, Clock, LogOut } from "lucide-react";
 import { useScale } from "@/hooks/use-scale";
+import { useSession, ROLE_LABELS } from "@/lib/session";
+import { useConfirm } from "@/components/ConfirmProvider";
+import { LogoMark, Wordmark } from "@/components/Logo";
+
+const NAV_ITEMS = [
+  { href: "/", icon: Scale, label: "Pesar" },
+  { href: "/attendance", icon: Clock, label: "Entrada/Saída" },
+  { href: "/ranking", icon: Trophy, label: "Ranking" },
+  { href: "/workers", icon: Users, label: "Equipa" },
+] as const;
 
 export function Layout({ children }: { children: ReactNode }) {
   const [location] = useLocation();
   const { status, error, connect, disconnect } = useScale();
+  const { role, logout } = useSession();
+  const confirm = useConfirm();
 
   const isConnected = status === "CONNECTED";
   const isConnecting = status === "CONNECTING";
+  const isError = status === "ERROR";
+
+  const statusText = isConnected ? "Balança ligada"
+    : isConnecting ? "A ligar…"
+    : isError ? (error || "Erro na balança")
+    : "Balança desligada";
+
+  const handleLogout = async () => {
+    const ok = await confirm({
+      title: "Terminar sessão?",
+      description: `Sessão actual: ${ROLE_LABELS[role] ?? role}. Será pedido o código de acesso para voltar a entrar.`,
+      confirmLabel: "Terminar sessão",
+    });
+    if (!ok) return;
+    if (isConnected) await disconnect();
+    logout();
+  };
 
   return (
     <div className="flex flex-col min-h-screen bg-background">
-      {/* Top Status Bar */}
-      <header className={`px-4 py-3 flex items-center justify-between shadow-sm z-40 transition-colors duration-500 ${
-        isConnected ? 'bg-success/10 border-b border-success/20' : 
-        status === 'ERROR' ? 'bg-destructive/10 border-b border-destructive/20' : 
-        'bg-card border-b border-border'
-      }`}>
-        <div className="flex items-center gap-3">
-          <div className={`p-2 rounded-lg ${isConnected ? 'bg-success/20 text-success' : 'bg-muted text-muted-foreground'}`}>
-            <Usb className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="font-display font-bold text-foreground leading-tight">MirtiloTrack</h1>
-            <p className={`text-xs font-medium ${
-              isConnected ? 'text-success' : 
-              status === 'ERROR' ? 'text-destructive' : 
-              'text-muted-foreground'
-            }`}>
-              {isConnected ? 'FFN Baxtran Conectada' : 
-               isConnecting ? 'A conectar...' : 
-               status === 'ERROR' ? (error || 'Erro na balança') : 
-               'FFN Baxtran Desconectada'}
-            </p>
+      <header className="sticky top-0 z-40 bg-card/90 backdrop-blur-xl border-b border-border pt-safe">
+        <div className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+          <Link href="/" className="flex items-center gap-2 min-w-0" aria-label="MirtiloTrack — início">
+            <LogoMark className="w-9 h-9 shrink-0" />
+            <div className="min-w-0">
+              <Wordmark className="block text-lg leading-tight" />
+              <p
+                className={`flex items-center gap-1.5 text-xs font-medium truncate ${
+                  isConnected ? "text-success" : isError ? "text-destructive" : "text-muted-foreground"
+                }`}
+                role="status"
+                data-testid="text-scale-status"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isConnected ? "bg-success"
+                      : isError ? "bg-destructive"
+                      : isConnecting ? "bg-warning animate-pulse"
+                      : "bg-muted-foreground/40"
+                  }`}
+                />
+                <span className="truncate">{statusText}</span>
+              </p>
+            </div>
+          </Link>
+
+          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
+            <button
+              onClick={isConnected ? disconnect : connect}
+              disabled={isConnecting}
+              className={`px-3 sm:px-4 py-2.5 text-sm font-bold rounded-xl transition-all disabled:opacity-60 ${
+                isConnected
+                  ? "bg-background border-2 border-border text-foreground hover:bg-muted"
+                  : "bg-primary text-primary-foreground shadow-md shadow-primary/25 hover:shadow-lg active:scale-[0.98]"
+              }`}
+              data-testid="button-scale-connect"
+            >
+              {isConnected ? "Desligar" : "Ligar balança"}
+            </button>
+            <button
+              onClick={handleLogout}
+              className="p-2.5 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+              title="Terminar sessão"
+              aria-label="Terminar sessão"
+              data-testid="button-logout"
+            >
+              <LogOut className="w-5 h-5" />
+            </button>
           </div>
         </div>
-
-        <button
-          onClick={isConnected ? disconnect : connect}
-          className={`px-4 py-2 text-sm font-bold rounded-lg transition-all ${
-            isConnected 
-              ? 'bg-background border-2 border-border text-foreground hover:bg-muted' 
-              : 'bg-primary text-primary-foreground shadow-md hover:shadow-lg hover:-translate-y-0.5'
-          }`}
-        >
-          {isConnected ? 'Desligar' : 'Ligar FFN Baxtran'}
-        </button>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 overflow-y-auto pb-24 relative">
-        {children}
-      </main>
+      <main className="flex-1 pb-24 relative">{children}</main>
 
-      {/* Bottom Navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 bg-card/80 backdrop-blur-xl border-t border-border z-40 pb-safe">
-        <div className="max-w-md mx-auto flex justify-around p-2">
-          <NavItem href="/" icon={<Scale />} label="Pesar" active={location === "/"} />
-          <NavItem href="/attendance" icon={<Clock />} label="Entrada/Saída" active={location === "/attendance"} />
-          <NavItem href="/ranking" icon={<Trophy />} label="Ranking" active={location === "/ranking"} />
-          <NavItem href="/workers" icon={<Users />} label="Trabalhadores" active={location === "/workers"} />
+      <nav
+        className="fixed bottom-0 left-0 right-0 bg-card/90 backdrop-blur-xl border-t border-border z-40 pb-safe"
+        aria-label="Navegação principal"
+      >
+        <div className="max-w-md mx-auto flex justify-around px-2 py-1.5">
+          {NAV_ITEMS.map(({ href, icon: Icon, label }) => {
+            const active = location === href;
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={`flex flex-col items-center justify-center gap-1 w-full py-1.5 px-1 rounded-xl transition-colors ${
+                  active ? "text-primary" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span
+                  className={`flex items-center justify-center w-14 h-8 rounded-full transition-colors ${
+                    active ? "bg-primary/12" : ""
+                  }`}
+                >
+                  <Icon className="w-5 h-5" strokeWidth={active ? 2.5 : 2} />
+                </span>
+                <span className="text-[11px] font-bold leading-none">{label}</span>
+              </Link>
+            );
+          })}
         </div>
       </nav>
     </div>
-  );
-}
-
-function NavItem({ href, icon, label, active }: { href: string; icon: ReactNode; label: string; active: boolean }) {
-  return (
-    <Link href={href} className={`flex flex-col items-center justify-center w-full py-2 px-1 rounded-xl transition-all duration-200 ${
-      active ? 'text-primary' : 'text-muted-foreground hover:bg-muted/50'
-    }`}>
-      <div className={`mb-1 transition-transform duration-300 ${active ? 'scale-110' : ''}`}>
-        {icon}
-      </div>
-      <span className={`text-[10px] font-bold ${active ? 'opacity-100' : 'opacity-70'}`}>{label}</span>
-    </Link>
   );
 }
