@@ -6,6 +6,12 @@ import { keepPreviousData } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { Modal } from "@/components/Modal";
+import { SearchInput } from "@/components/SearchInput";
+import { FilterBar, FilterChips, FilterSummary, ToggleChip } from "@/components/FilterChips";
+import { SortTh, TableEmpty, WorkerCell, workerTdClass, rowActionClass, tableClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { useSort } from "@/hooks/use-sort";
+import { compareValues, matchesQuery, type SortDir } from "@/lib/search";
+import { QUALITY_ISSUES, QUALITY_LABELS } from "@/lib/quality-issues";
 import { Spinner } from "@/components/Spinner";
 import { QualityBadges } from "@/components/QualityChips";
 import { useConfirm } from "@/components/ConfirmProvider";
@@ -15,7 +21,19 @@ import { APP_NAME, APP_FOOTER } from "@/lib/brand";
 import { downloadDataUrl, renderToPng, savePngAsPdf } from "@/lib/export-image";
 import { daysAgoISO, fmtDate, fmtHours, todayISO } from "@/lib/format";
 
-type SortKey = "kg" | "kgPorHora" | "caixas" | "horas";
+type RankSortKey = "name" | "kg" | "kgPorHora" | "caixas" | "horas" | "media" | "cxh" | "issues";
+type RecordSortKey = "time" | "worker" | "weight";
+type OriginFilter = "all" | "scale" | "manual";
+
+const RANK_SORT_DIRS: Partial<Record<RankSortKey, SortDir>> = { name: "asc" };
+const RECORD_SORT_DIRS: Partial<Record<RecordSortKey, SortDir>> = { worker: "asc" };
+const MEDAL_TEXT = ["text-yellow-500", "text-slate-400", "text-amber-700"];
+
+/** "HH:mm" → minutes since midnight; `fallback` when the field is empty. */
+const toMinutes = (hhmm: string, fallback: number) => {
+  const [h, m] = hhmm.split(":").map(Number);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : fallback;
+};
 type Tab = "ranking" | "weighings";
 
 /** Flat hourly labour cost used for the "Custo equipa" estimate. */
@@ -42,10 +60,6 @@ const dateInputClass =
 
 const isDateISO = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && isValid(parseISO(v));
 
-/** Sort descending with missing values (no hours recorded) always last. */
-const byDescNullsLast = (a: number | null, b: number | null) =>
-  a === null ? (b === null ? 0 : 1) : b === null ? -1 : b - a;
-
 export default function RankingPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -53,8 +67,14 @@ export default function RankingPage() {
   const [dateFrom, setDateFrom] = useState(todayISO());
   const [dateTo, setDateTo] = useState(todayISO());
   
-  const [sortKey, setSortKey] = useState<SortKey>("kg");
+  const { sort: rankSort, toggle: toggleRankSort } = useSort<RankSortKey>({ key: "kg", dir: "desc" }, RANK_SORT_DIRS);
+  const { sort: recordSort, toggle: toggleRecordSort } = useSort<RecordSortKey>({ key: "time", dir: "desc" }, RECORD_SORT_DIRS);
+  const [rankSearch, setRankSearch] = useState("");
   const [onlyWithHours, setOnlyWithHours] = useState(false);
+  const [onlyWithIssues, setOnlyWithIssues] = useState(false);
+  const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
+  const [onlyEdited, setOnlyEdited] = useState(false);
+  const [recordsOnlyIssues, setRecordsOnlyIssues] = useState(false);
   const [tab, setTab] = useState<Tab>("ranking");
   const [hourFrom, setHourFrom] = useState("00:00");
   const [hourTo, setHourTo] = useState("23:59");
@@ -84,45 +104,86 @@ export default function RankingPage() {
   };
   const { data: allRecords = [], isLoading: recordsLoading } = useListWeighRecords({ date: dateFrom }, { query: { placeholderData: keepPreviousData } as any });
 
-  const hourRangeInverted = useMemo(() => {
-    const [fh, fm] = hourFrom.split(":").map(Number);
-    const [th, tm] = hourTo.split(":").map(Number);
-    return ((fh ?? 0) * 60 + (fm ?? 0)) > ((th ?? 23) * 60 + (tm ?? 59));
-  }, [hourFrom, hourTo]);
+  const hourRangeInverted = useMemo(() => toMinutes(hourFrom, 0) > toMinutes(hourTo, 1439), [hourFrom, hourTo]);
+
+  const originCounts = useMemo(() => {
+    const manual = allRecords.filter(r => r.scaleId?.includes("MANUAL")).length;
+    return { all: allRecords.length, manual, scale: allRecords.length - manual };
+  }, [allRecords]);
 
   const filteredRecords = useMemo(() => {
-    const [fh, fm] = hourFrom.split(":").map(Number);
-    const [th, tm] = hourTo.split(":").map(Number);
-    const fromRaw = (fh ?? 0) * 60 + (fm ?? 0);
-    const toRaw = (th ?? 23) * 60 + (tm ?? 59);
+    const fromRaw = toMinutes(hourFrom, 0);
+    const toRaw = toMinutes(hourTo, 1439);
     const fromMin = Math.min(fromRaw, toRaw);
     const toMin = Math.max(fromRaw, toRaw);
-    const wf = workerFilter.trim().toLowerCase();
-    return allRecords.filter(r => {
-      const d = new Date(r.timestamp);
-      const min = d.getHours() * 60 + d.getMinutes();
-      if (min < fromMin || min > toMin) return false;
-      if (wf && !r.workerId.toLowerCase().includes(wf) && !r.workerName.toLowerCase().includes(wf)) return false;
-      return true;
-    });
-  }, [allRecords, hourFrom, hourTo, workerFilter]);
+    return allRecords
+      .filter(r => {
+        const d = new Date(r.timestamp);
+        const min = d.getHours() * 60 + d.getMinutes();
+        if (min < fromMin || min > toMin) return false;
+        const isManual = !!r.scaleId?.includes("MANUAL");
+        if (originFilter === "manual" && !isManual) return false;
+        if (originFilter === "scale" && isManual) return false;
+        if (onlyEdited && !r.editedAt) return false;
+        if (recordsOnlyIssues && !(r.qualityIssues && r.qualityIssues.length > 0)) return false;
+        return matchesQuery(workerFilter, r.workerName, r.workerId, String(r.weightGrams));
+      })
+      .sort((a, b) => {
+        switch (recordSort.key) {
+          case "weight": return compareValues(a.weightGrams, b.weightGrams, recordSort.dir);
+          case "worker": return compareValues(a.workerName, b.workerName, recordSort.dir) || compareValues(a.timestamp, b.timestamp, "desc");
+          default: return compareValues(a.timestamp, b.timestamp, recordSort.dir);
+        }
+      });
+  }, [allRecords, hourFrom, hourTo, workerFilter, originFilter, onlyEdited, recordsOnlyIssues, recordSort]);
+
+  const clearRecordFilters = () => {
+    setWorkerFilter("");
+    setHourFrom("00:00");
+    setHourTo("23:59");
+    setOriginFilter("all");
+    setOnlyEdited(false);
+    setRecordsOnlyIssues(false);
+  };
 
   const filteredTotalKg = useMemo(() => filteredRecords.reduce((acc, r) => acc + r.weightGrams, 0) / 1000, [filteredRecords]);
 
+  /**
+   * The ranking in its current order. This is what "rank" means and what gets
+   * exported, so the search box below never changes anyone's position.
+   */
   const sortedWorkers = useMemo(() => {
     if (!report?.workers) return [];
-    const filtered = onlyWithHours ? report.workers.filter(w => w.hoursWorked !== null && w.hoursWorked > 0) : report.workers;
-    return [...filtered].sort((a, b) => {
-      switch (sortKey) {
-        // Workers without recorded hours have no kg/h: list them last instead
-        // of ranking their total kg against other people's kg/h.
-        case "kgPorHora": return byDescNullsLast(a.kgPorHora, b.kgPorHora) || b.totalKg - a.totalKg;
-        case "caixas": return b.totalCaixas - a.totalCaixas;
-        case "horas": return (b.hoursWorked ?? -1) - (a.hoursWorked ?? -1);
-        default: return b.totalKg - a.totalKg;
-      }
-    });
-  }, [report, sortKey, onlyWithHours]);
+    const { key, dir } = rankSort;
+    return report.workers
+      .filter(w => !onlyWithHours || (w.hoursWorked !== null && w.hoursWorked > 0))
+      .sort((a, b) => {
+        const byKg = b.totalKg - a.totalKg;
+        switch (key) {
+          case "name": return compareValues(a.workerName, b.workerName, dir);
+          // Workers without recorded hours have no kg/h: always listed last.
+          case "kgPorHora": return compareValues(a.kgPorHora, b.kgPorHora, dir) || byKg;
+          case "caixas": return compareValues(a.totalCaixas, b.totalCaixas, dir) || byKg;
+          case "horas": return compareValues(a.hoursWorked, b.hoursWorked, dir) || byKg;
+          case "media": return compareValues(a.mediaGrPorCaixa, b.mediaGrPorCaixa, dir) || byKg;
+          case "cxh": return compareValues(a.hoursWorked ? a.caixasPorHora : null, b.hoursWorked ? b.caixasPorHora : null, dir) || byKg;
+          case "issues": return compareValues(a.totalIssues, b.totalIssues, dir) || byKg;
+          default: return compareValues(a.totalKg, b.totalKg, dir);
+        }
+      });
+  }, [report, rankSort, onlyWithHours]);
+
+  // Medals only mean something when the best performer is on top.
+  const showMedals = rankSort.dir === "desc" && rankSort.key !== "name" && rankSort.key !== "issues";
+
+  /** Rows on screen: the ranking narrowed by search, keeping each rank number. */
+  const visibleWorkers = useMemo(
+    () =>
+      sortedWorkers
+        .map((w, i) => ({ w, rank: i + 1 }))
+        .filter(({ w }) => (!onlyWithIssues || w.totalIssues > 0) && matchesQuery(rankSearch, w.workerName, w.workerId)),
+    [sortedWorkers, rankSearch, onlyWithIssues],
+  );
 
   const teamHours = useMemo(() => (report?.workers ?? []).reduce((acc, w) => acc + (w.hoursWorked ?? 0), 0), [report]);
   const teamKgPorHora = teamHours > 0 ? (report?.totalKg ?? 0) / teamHours : null;
@@ -221,7 +282,7 @@ export default function RankingPage() {
             </div>
         </Modal>
       )}
-      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-6">
+      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-3">
         <div className="bg-card p-4 sm:p-6 rounded-2xl border border-border shadow-sm space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -300,7 +361,7 @@ export default function RankingPage() {
           )}
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 sm:gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
           <StatCard label="Total Colhido" value={`${(report?.totalKg ?? 0).toFixed(1) || 0} kg`} />
           <StatCard label="Total Caixas" value={report?.totalRecords.toString() || "0"} />
           <StatCard label="Trabalhadores" value={report?.workers.length.toString() || "0"} />
@@ -310,67 +371,91 @@ export default function RankingPage() {
           </div>
         </div>
 
-        <div className="bg-card border border-border rounded-2xl p-1 flex gap-1">
-          <button onClick={() => setTab("ranking")} className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-bold text-sm transition-colors ${tab === "ranking" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:bg-muted/50"}`}>
-            <Trophy className="w-4 h-4" /> Ranking por trabalhador
+        <div className="bg-card border border-border rounded-xl p-1 flex gap-1">
+          <button onClick={() => setTab("ranking")} className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg font-bold text-sm transition-colors ${tab === "ranking" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:bg-muted/50"}`}>
+            <Trophy className="w-4 h-4 shrink-0" /> Ranking<span className="hidden sm:inline"> por trabalhador</span>
           </button>
-          <button onClick={() => setTab("weighings")} className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-bold text-sm transition-colors ${tab === "weighings" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:bg-muted/50"}`}>
-            <ListOrdered className="w-4 h-4" /> {isSingleDay ? "Pesagens do dia" : `Pesagens de ${fmtDate(dateFrom)}`}
+          <button onClick={() => setTab("weighings")} className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg font-bold text-sm transition-colors ${tab === "weighings" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:bg-muted/50"}`}>
+            <ListOrdered className="w-4 h-4 shrink-0" /> Pesagens<span className="hidden sm:inline">{isSingleDay ? " do dia" : ` de ${fmtDate(dateFrom)}`}</span>
           </button>
 
         </div>
 
         {tab === "ranking" && (
           <>
-            <div className="bg-card border border-border rounded-2xl p-4 flex flex-col md:flex-row md:items-center gap-3">
-              <div className="flex items-center gap-2 text-sm font-bold text-muted-foreground uppercase tracking-wider"><Filter className="w-4 h-4" /> Ordenar por</div>
-              <div className="flex flex-wrap gap-2">
-                {([{ k: "kg" as SortKey, label: "Total kg" }, { k: "kgPorHora" as SortKey, label: "Kg / hora" }, { k: "caixas" as SortKey, label: "Caixas" }]).map(({ k, label }) => (
-                  <button key={k} onClick={() => setSortKey(k)} className={`px-3 py-1.5 rounded-lg text-sm font-bold transition-colors ${sortKey === k ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}>{label}</button>
-                ))}
-              </div>
-              <button
-                onClick={() => setOnlyWithHours(v => !v)}
-                aria-pressed={onlyWithHours}
-                className={`md:ml-auto self-start px-3 py-1.5 rounded-lg text-sm font-bold border transition-colors ${onlyWithHours ? "bg-success/10 border-success/30 text-success" : "bg-card border-border text-muted-foreground hover:bg-muted/50"}`}
-                data-testid="toggle-only-with-hours"
-              >
-                <Clock className="w-4 h-4 inline -mt-0.5 mr-1" />Só com horas registadas
-              </button>
-            </div>
-            <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
-              {isLoading ? <div className="p-12 flex justify-center"><Spinner /></div>
-              : reportError ? <div className="p-12 text-center text-destructive font-medium">Não foi possível carregar o ranking. Verifique a ligação e tente de novo.</div>
-              : !sortedWorkers.length ? <div className="p-12 text-center text-muted-foreground"><Trophy className="w-12 h-12 mx-auto mb-3 opacity-20" /><p>Sem dados para este dia/filtro.</p></div>
+            <FilterBar>
+              <SearchInput
+                value={rankSearch}
+                onChange={setRankSearch}
+                placeholder="Nome ou ID…"
+                label="Pesquisar trabalhador no ranking"
+                className="flex-1 basis-48"
+                testId="search-ranking"
+              />
+              <ToggleChip pressed={onlyWithHours} onChange={setOnlyWithHours} testId="toggle-only-with-hours">
+                <Clock className="w-4 h-4" /> Com horas
+              </ToggleChip>
+              <ToggleChip pressed={onlyWithIssues} onChange={setOnlyWithIssues} testId="toggle-only-with-issues">
+                <AlertTriangle className="w-4 h-4" /> Com ocorrências
+              </ToggleChip>
+            </FilterBar>
+            <FilterSummary
+              shown={visibleWorkers.length}
+              total={report?.workers.length ?? 0}
+              noun={["trabalhador", "trabalhadores"]}
+              onClear={() => { setRankSearch(""); setOnlyWithHours(false); setOnlyWithIssues(false); }}
+            >
+              <span className="hidden sm:inline">· toque num cabeçalho para ordenar</span>
+            </FilterSummary>
+            <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
+              {isLoading ? <div className="p-10 flex justify-center"><Spinner /></div>
+              : reportError ? <TableEmpty><span className="text-destructive font-medium">Não foi possível carregar o ranking. Verifique a ligação e tente de novo.</span></TableEmpty>
+              : !report?.workers.length ? <TableEmpty icon={<Trophy />}>Sem pesagens neste intervalo.</TableEmpty>
+              : !visibleWorkers.length ? <TableEmpty icon={<Filter />}>Nenhum trabalhador corresponde aos filtros.</TableEmpty>
               : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-muted/50 border-b border-border">
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-muted-foreground w-16 text-center">Rank</th>
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-muted-foreground">Trabalhador</th>
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right">Caixas</th>
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right">Total (kg)</th>
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-primary text-right">Kg / h</th>
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right hidden sm:table-cell">Méd/Cx</th>
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right hidden md:table-cell">Cx/h</th>
-                        <th className="p-4 font-bold text-xs uppercase tracking-wider text-warning-foreground/80 text-center hidden sm:table-cell"><AlertTriangle className="w-3.5 h-3.5 inline" /> Ocor.</th>
+                  <table className={tableClass}>
+                    <thead className={theadClass}>
+                      <tr>
+                        <th className={`${thClass} w-10 text-center`}>#</th>
+                        <SortTh sortKey="name" sort={rankSort} onSort={toggleRankSort}>Trabalhador</SortTh>
+                        <SortTh sortKey="caixas" sort={rankSort} onSort={toggleRankSort} align="right">Caixas</SortTh>
+                        <SortTh sortKey="kg" sort={rankSort} onSort={toggleRankSort} align="right">Kg</SortTh>
+                        <SortTh sortKey="kgPorHora" sort={rankSort} onSort={toggleRankSort} align="right">Kg/h</SortTh>
+                        <SortTh sortKey="horas" sort={rankSort} onSort={toggleRankSort} align="right" className="hidden md:table-cell">Horas</SortTh>
+                        <SortTh sortKey="media" sort={rankSort} onSort={toggleRankSort} align="right" className="hidden sm:table-cell">Méd/cx</SortTh>
+                        <SortTh sortKey="cxh" sort={rankSort} onSort={toggleRankSort} align="right" className="hidden md:table-cell">Cx/h</SortTh>
+                        <SortTh sortKey="issues" sort={rankSort} onSort={toggleRankSort} align="center" className="hidden sm:table-cell">Ocor.</SortTh>
                       </tr>
                     </thead>
                     <tbody>
-                      {sortedWorkers.map((w, i) => (
-                        <tr key={w.workerId} className="border-b border-border/50 hover:bg-muted/20 transition-colors">
-                          <td className="p-4 text-center">
-                            {i === 0 ? <Medal className="w-6 h-6 text-yellow-500 mx-auto" /> : i === 1 ? <Medal className="w-6 h-6 text-slate-400 mx-auto" /> : i === 2 ? <Medal className="w-6 h-6 text-amber-700 mx-auto" /> : <span className="font-bold text-muted-foreground">{i + 1}</span>}
+                      {visibleWorkers.map(({ w, rank }) => (
+                        <tr key={w.workerId} className={trClass} data-testid={`ranking-row-${w.workerId}`}>
+                          <td className={`${tdClass} text-center`}>
+                            {showMedals && rank <= 3
+                              ? <Medal className={`w-5 h-5 mx-auto ${MEDAL_TEXT[rank - 1]}`} aria-label={`${rank}º lugar`} />
+                              : <span className="font-bold text-muted-foreground tabular-nums">{rank}</span>}
                           </td>
-                          <td className="p-4"><p className="font-bold">{w.workerName}</p><p className="text-xs text-muted-foreground font-mono">{w.workerId}</p></td>
-                          <td className="p-4 text-right font-medium">{w.totalCaixas}</td>
-                          <td className="p-4 text-right"><span className="bg-primary/10 text-primary px-3 py-1 rounded-lg font-bold text-lg">{(w.totalKg ?? 0).toFixed(2)}</span></td>
-                          <td className="p-4 text-right">{w.kgPorHora !== null ? <span className="bg-success/10 text-success px-2.5 py-1 rounded-lg font-bold">{(w.kgPorHora ?? 0).toFixed(2)}</span> : <span className="text-muted-foreground">—</span>}</td>
-                          <td className="p-4 text-right text-muted-foreground hidden sm:table-cell">{(w.mediaGrPorCaixa ?? 0).toFixed(0)}g</td>
-                          <td className="p-4 text-right text-muted-foreground hidden md:table-cell">{(w.caixasPorHora ?? 0).toFixed(1)}</td>
-                          <td className="p-4 text-center hidden sm:table-cell">
-                            {w.totalIssues > 0 ? <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-warning/20 text-warning-foreground">{w.totalIssues}</span> : <span className="text-muted-foreground text-xs">—</span>}
+                          <td className={`${tdClass} ${workerTdClass}`}><WorkerCell name={w.workerName} id={w.workerId} /></td>
+                          <td className={`${tdClass} text-right tabular-nums`}>{w.totalCaixas}</td>
+                          <td className={`${tdClass} text-right font-bold text-primary tabular-nums`}>{(w.totalKg ?? 0).toFixed(2)}</td>
+                          <td className={`${tdClass} text-right tabular-nums`}>
+                            {w.kgPorHora !== null ? <span className="font-bold text-success">{w.kgPorHora.toFixed(2)}</span> : <span className="text-muted-foreground">—</span>}
+                          </td>
+                          <td className={`${tdClass} text-right text-muted-foreground tabular-nums hidden md:table-cell`}>{fmtHours(w.hoursWorked)}</td>
+                          <td className={`${tdClass} text-right text-muted-foreground tabular-nums hidden sm:table-cell`}>{(w.mediaGrPorCaixa ?? 0).toFixed(0)} g</td>
+                          <td className={`${tdClass} text-right text-muted-foreground tabular-nums hidden md:table-cell`}>{w.hoursWorked ? (w.caixasPorHora ?? 0).toFixed(1) : "—"}</td>
+                          <td className={`${tdClass} text-center hidden sm:table-cell`}>
+                            {w.totalIssues > 0
+                              ? (
+                                <span
+                                  className="text-xs font-bold px-2 py-0.5 rounded-full bg-warning/20 text-warning-foreground tabular-nums"
+                                  title={QUALITY_ISSUES.filter(k => (w.issuesByType?.[k] ?? 0) > 0).map(k => `${QUALITY_LABELS[k]}: ${w.issuesByType[k]}`).join(" · ")}
+                                >
+                                  {w.totalIssues}
+                                </span>
+                              )
+                              : <span className="text-muted-foreground text-xs">—</span>}
                           </td>
                         </tr>
                       ))}
@@ -384,69 +469,90 @@ export default function RankingPage() {
 
         {tab === "weighings" && (
           <>
-            <div className="bg-card border border-border rounded-2xl p-4 flex flex-col md:flex-row md:items-end gap-4">
-              <div className="flex items-end gap-2">
-                <label className="block">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 mb-1.5"><Clock className="w-3.5 h-3.5" /> Desde</span>
-                  <input type="time" value={hourFrom} onChange={(e) => setHourFrom(e.target.value)} className="bg-background border border-border rounded-lg px-3 py-2 font-mono text-sm focus:outline-none focus:border-primary" />
-                </label>
-                <label className="block">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 mb-1.5"><Clock className="w-3.5 h-3.5" /> Até</span>
-                  <input type="time" value={hourTo} onChange={(e) => setHourTo(e.target.value)} className="bg-background border border-border rounded-lg px-3 py-2 font-mono text-sm focus:outline-none focus:border-primary" />
-                </label>
+            <FilterBar>
+              <SearchInput
+                value={workerFilter}
+                onChange={setWorkerFilter}
+                placeholder="Nome, ID ou peso…"
+                label="Pesquisar pesagens"
+                className="flex-1 basis-48"
+                testId="search-weighings"
+              />
+              <div className="flex items-center gap-1 h-10 px-2 rounded-lg border border-border bg-background" title="Intervalo de horas">
+                <Clock className="w-4 h-4 text-muted-foreground shrink-0" />
+                <input type="time" value={hourFrom} onChange={(e) => setHourFrom(e.target.value || "00:00")} aria-label="Desde as" className="bg-transparent font-mono text-sm focus:outline-none" />
+                <span className="text-muted-foreground">–</span>
+                <input type="time" value={hourTo} onChange={(e) => setHourTo(e.target.value || "23:59")} aria-label="Até às" className="bg-transparent font-mono text-sm focus:outline-none" />
               </div>
-              <label className="block flex-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 mb-1.5"><Filter className="w-3.5 h-3.5" /> Filtrar trabalhador</span>
-                <input type="text" value={workerFilter} onChange={(e) => setWorkerFilter(e.target.value)} placeholder="ID ou nome…" className="w-full bg-background border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary" />
-              </label>
-              <div className="md:ml-auto text-right shrink-0">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">No filtro</p>
-                <p className="text-2xl font-display font-bold text-primary">{filteredRecords.length} <span className="text-sm font-medium text-muted-foreground">caixas · </span>{(filteredTotalKg ?? 0).toFixed(2)} <span className="text-sm font-medium text-muted-foreground">kg</span></p>
-              </div>
-            </div>
-            {hourRangeInverted && <div className="bg-warning/10 border border-warning/40 text-warning-foreground rounded-xl px-4 py-2 text-sm">Intervalo invertido — a mostrar entre {hourTo} e {hourFrom}.</div>}
-            <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
-              {recordsLoading ? <div className="p-12 flex justify-center"><Spinner /></div>
-              : !filteredRecords.length ? <div className="p-12 text-center text-muted-foreground"><ListOrdered className="w-12 h-12 mx-auto mb-3 opacity-20" /><p>Sem pesagens no intervalo.</p></div>
+              <FilterChips<OriginFilter>
+                label="Origem da pesagem"
+                value={originFilter}
+                onChange={setOriginFilter}
+                testIdPrefix="origin"
+                options={[
+                  { value: "all", label: "Todas", count: originCounts.all },
+                  { value: "scale", label: "Balança", count: originCounts.scale },
+                  { value: "manual", label: "Manual", count: originCounts.manual },
+                ]}
+              />
+              <ToggleChip pressed={onlyEdited} onChange={setOnlyEdited} testId="toggle-only-edited">
+                <Pencil className="w-4 h-4" /> Editadas
+              </ToggleChip>
+              <ToggleChip pressed={recordsOnlyIssues} onChange={setRecordsOnlyIssues} testId="toggle-records-issues">
+                <AlertTriangle className="w-4 h-4" /> Com ocorrências
+              </ToggleChip>
+            </FilterBar>
+            <FilterSummary
+              shown={filteredRecords.length}
+              total={allRecords.length}
+              noun={["pesagem", "pesagens"]}
+              onClear={clearRecordFilters}
+            >
+              <span>· <strong className="text-primary tabular-nums">{filteredTotalKg.toFixed(2)} kg</strong></span>
+              {hourRangeInverted && <span className="text-warning-foreground font-medium">· intervalo invertido: a mostrar entre {hourTo} e {hourFrom}</span>}
+            </FilterSummary>
+            <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
+              {recordsLoading ? <div className="p-10 flex justify-center"><Spinner /></div>
+              : !allRecords.length ? <TableEmpty icon={<ListOrdered />}>Sem pesagens em {fmtDate(dateFrom)}.</TableEmpty>
+              : !filteredRecords.length ? <TableEmpty icon={<Filter />}>Nenhuma pesagem corresponde aos filtros.</TableEmpty>
               : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-muted/50 border-b border-border">
-                        <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground">Hora</th>
-                        <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground">Trabalhador</th>
-                        <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right">Peso</th>
-                        <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground hidden sm:table-cell">Origem</th>
-                        <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Ações</th>
+                  <table className={tableClass}>
+                    <thead className={theadClass}>
+                      <tr>
+                        <SortTh sortKey="time" sort={recordSort} onSort={toggleRecordSort}>Hora</SortTh>
+                        <SortTh sortKey="worker" sort={recordSort} onSort={toggleRecordSort}>Trabalhador</SortTh>
+                        <SortTh sortKey="weight" sort={recordSort} onSort={toggleRecordSort} align="right">Peso</SortTh>
+                        <th className={`${thClass} hidden sm:table-cell`}>Origem</th>
+                        <th className={`${thClass} text-right`}><span className="sr-only">Ações</span></th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredRecords.map((r) => {
                         const wasEdited = !!r.editedAt;
+                        const isManual = !!r.scaleId?.includes("MANUAL");
                         return (
-                          <tr key={r.id} className={`border-b border-border/50 transition-colors ${wasEdited ? "bg-warning/10 hover:bg-warning/15" : "hover:bg-muted/20"}`}>
-                            <td className="p-3 font-mono text-sm">{format(new Date(r.timestamp), "HH:mm:ss")}</td>
-                            <td className="p-3"><p className="font-bold text-sm">{r.workerName}</p><p className="text-xs text-muted-foreground font-mono">{r.workerId}</p></td>
-                            <td className="p-3 text-right">
-                              <span className="font-mono font-bold text-lg">{r.weightGrams}</span>
-                              <span className="text-muted-foreground text-xs ml-1">g</span>
-                              {wasEdited && <span className="ml-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full text-warning-foreground bg-warning/25">✎ editado</span>}
+                          <tr key={r.id} className={`${trClass} ${wasEdited ? "bg-warning/10 hover:bg-warning/15" : ""}`} data-testid={`weighing-row-${r.id}`}>
+                            <td className={`${tdClass} font-mono tabular-nums whitespace-nowrap`}>{format(new Date(r.timestamp), "HH:mm")}<span className="hidden sm:inline text-muted-foreground">{format(new Date(r.timestamp), ":ss")}</span></td>
+                            <td className={`${tdClass} ${workerTdClass}`}><WorkerCell name={r.workerName} id={r.workerId} /></td>
+                            <td className={`${tdClass} text-right whitespace-nowrap`}>
                               {r.qualityIssues && r.qualityIssues.length > 0 && (
-                                <div className="inline-flex flex-wrap gap-0.5 ml-2 align-middle">
+                                <span className="inline-flex gap-0.5 mr-2 align-middle">
                                   <QualityBadges issues={r.qualityIssues} />
-                                </div>
+                                </span>
                               )}
+                              {wasEdited && <span className="mr-2 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded text-warning-foreground bg-warning/25 align-middle" title={`Editado às ${format(new Date(r.editedAt as string), "HH:mm")}`}>✎</span>}
+                              <span className="font-mono font-bold tabular-nums">{r.weightGrams}</span>
+                              <span className="text-muted-foreground text-xs ml-1">g</span>
                             </td>
-                            <td className="p-3 hidden sm:table-cell">
-                              <span className={`text-xs font-bold px-2 py-1 rounded-full ${r.scaleId?.includes("MANUAL") ? "text-warning-foreground bg-warning/20" : "text-success bg-success/15"}`}>
-                                {r.scaleId?.includes("MANUAL") ? "✍ manual" : "⚖ balança"}
+                            <td className={`${tdClass} hidden sm:table-cell`}>
+                              <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${isManual ? "text-warning-foreground bg-warning/20" : "text-success bg-success/15"}`}>
+                                {isManual ? "manual" : "balança"}
                               </span>
                             </td>
-                            <td className="p-3 text-center">
-                              <div className="flex items-center justify-center gap-2">
-                                <button onClick={() => handleEdit(r.id, r.weightGrams, r.timestamp)} className="p-1.5 rounded-lg hover:bg-primary/10 text-primary transition-colors" title="Editar"><Pencil className="w-4 h-4" /></button>
-                                <button onClick={() => handleDelete(r.id)} className="p-1.5 rounded-lg hover:bg-destructive/10 text-destructive transition-colors" title="Apagar"><Trash2 className="w-4 h-4" /></button>
-                              </div>
+                            <td className={`${tdClass} text-right whitespace-nowrap`}>
+                              <button onClick={() => handleEdit(r.id, r.weightGrams, r.timestamp)} className={`${rowActionClass} hover:bg-primary/10 text-primary`} title="Editar" aria-label="Editar pesagem"><Pencil className="w-4 h-4" /></button>
+                              <button onClick={() => handleDelete(r.id)} className={`${rowActionClass} hover:bg-destructive/10 text-destructive`} title="Apagar" aria-label="Apagar pesagem"><Trash2 className="w-4 h-4" /></button>
                             </td>
                           </tr>
                         );
@@ -603,9 +709,9 @@ export default function RankingPage() {
 
 function StatCard({ label, value, highlight = false }: { label: string; value: string; highlight?: boolean }) {
   return (
-    <div className={`border rounded-2xl p-4 shadow-sm ${highlight ? "bg-primary/5 border-primary/30" : "bg-card border-border"}`}>
-      <p className={`text-xs font-bold uppercase tracking-wider mb-1 ${highlight ? "text-primary/80" : "text-muted-foreground"}`}>{label}</p>
-      <p className={`text-2xl font-display font-bold ${highlight ? "text-primary" : "text-foreground"}`}>{value}</p>
+    <div className={`border rounded-xl px-3 py-2.5 shadow-sm ${highlight ? "bg-primary/5 border-primary/30" : "bg-card border-border"}`}>
+      <p className={`text-[10px] font-bold uppercase tracking-wider ${highlight ? "text-primary/80" : "text-muted-foreground"}`}>{label}</p>
+      <p className={`text-xl font-display font-bold tabular-nums ${highlight ? "text-primary" : "text-foreground"}`}>{value}</p>
     </div>
   );
 }

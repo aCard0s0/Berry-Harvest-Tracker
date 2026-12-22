@@ -14,10 +14,20 @@ import { EditWorkerModal, type WorkerRow } from "@/components/workers/EditWorker
 import { QRModal, BarcodeModal } from "@/components/workers/BadgeModals";
 import { TimesheetModal } from "@/components/workers/TimesheetModal";
 import { useToast } from "@/hooks/use-toast";
+import { SearchInput } from "@/components/SearchInput";
+import { FilterBar, FilterChips, FilterSummary } from "@/components/FilterChips";
+import { SortTh, TableEmpty, workerTdClass, rowActionClass, tableClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { useSort } from "@/hooks/use-sort";
+import { compareValues, matchesQuery, type SortDir } from "@/lib/search";
+
+type ActiveFilter = "all" | "active" | "inactive";
+type WorkerSortKey = "id" | "name" | "active";
+const WORKER_SORT_DIRS: Partial<Record<WorkerSortKey, SortDir>> = { id: "asc", name: "asc", active: "desc" };
 
 export default function WorkersPage() {
   const [search, setSearch] = useState("");
-  const [showInactive, setShowInactive] = useState(true);
+  const [activeFilter, setActiveFilter] = useState<ActiveFilter>("all");
+  const { sort, toggle: toggleSort } = useSort<WorkerSortKey>({ key: "active", dir: "desc" }, WORKER_SORT_DIRS);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [selectedQR, setSelectedQR] = useState<{id: string, name: string} | null>(null);
   const [selectedBarcode, setSelectedBarcode] = useState<{id: string, name: string} | null>(null);
@@ -32,17 +42,20 @@ export default function WorkersPage() {
 
   const { data: workers = [], isLoading } = useListWorkers();
   const filteredWorkers = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const { key, dir } = sort;
+    // Natural ID order (W2 before W10) is the tie-breaker for every sort.
+    const byId = (a: { id: string }, b: { id: string }) => compareValues(a.id, b.id, "asc");
     return workers
-      .filter(w => {
-        if (!showInactive && !w.active) return false;
-        return !q || w.name.toLowerCase().includes(q) || w.id.toLowerCase().includes(q);
-      })
-      // Active workers first, then by ID in natural order (W2 before W10).
-      .sort((a, b) =>
-        Number(b.active) - Number(a.active) || a.id.localeCompare(b.id, "pt", { numeric: true }),
-      );
-  }, [workers, search, showInactive]);
+      .filter(w => activeFilter === "all" || (activeFilter === "active") === w.active)
+      .filter(w => matchesQuery(search, w.name, w.id))
+      .sort((a, b) => {
+        switch (key) {
+          case "name": return compareValues(a.name, b.name, dir) || byId(a, b);
+          case "active": return compareValues(Number(a.active), Number(b.active), dir) || byId(a, b);
+          default: return compareValues(a.id, b.id, dir);
+        }
+      });
+  }, [workers, search, activeFilter, sort]);
   const workerIds = useMemo(() => workers.map(w => w.id), [workers]);
   const activeCount = useMemo(() => workers.filter(w => w.active).length, [workers]);
 
@@ -77,7 +90,7 @@ export default function WorkersPage() {
 
   return (
     <>
-      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-6">
+      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-3">
 
         {/* Header */}
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -99,128 +112,125 @@ export default function WorkersPage() {
         </div>
 
         {/* Search + filter */}
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
-            <div className="absolute inset-y-0 left-4 flex items-center pointer-events-none">
-              <Search className="w-5 h-5 text-muted-foreground" />
-            </div>
-            <input
-              type="search"
-              aria-label="Pesquisar trabalhadores"
-              placeholder="Pesquisar por nome ou ID…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-card border-2 border-border rounded-xl pl-12 pr-4 py-4 text-foreground font-medium focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all shadow-sm"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowInactive(v => !v)}
-            className={`flex items-center justify-center gap-2 px-4 py-4 rounded-xl border-2 font-bold text-sm transition-all shadow-sm ${
-              showInactive
-                ? "bg-card border-border text-foreground hover:bg-muted/50"
-                : "bg-success/10 border-success/30 text-success hover:bg-success/20"
-            }`}
-            title={showInactive ? "A mostrar trabalhadores inativos" : "A esconder inativos"}
-            data-testid="button-filter-inactive"
-            aria-pressed={!showInactive}
-          >
-            {showInactive ? <PowerOff className="w-4 h-4" /> : <Power className="w-4 h-4" />}
-            {showInactive ? "Mostrar todos" : "Só ativos"}
-          </button>
-        </div>
+        <FilterBar>
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="Nome ou ID…"
+            label="Pesquisar trabalhadores"
+            className="flex-1 basis-40"
+            testId="search-workers"
+          />
+          <FilterChips<ActiveFilter>
+            label="Filtrar por estado"
+            value={activeFilter}
+            onChange={setActiveFilter}
+            testIdPrefix="workers-filter"
+            options={[
+              { value: "all", label: "Todos", count: workers.length },
+              { value: "active", label: "Ativos", count: activeCount },
+              { value: "inactive", label: "Inativos", count: workers.length - activeCount },
+            ]}
+          />
+        </FilterBar>
+        <FilterSummary
+          shown={filteredWorkers.length}
+          total={workers.length}
+          noun={["trabalhador", "trabalhadores"]}
+          onClear={() => { setSearch(""); setActiveFilter("all"); }}
+        />
 
-        {/* Grid */}
-        {isLoading ? (
-          <div className="flex justify-center p-12">
-            <Spinner />
-          </div>
-        ) : filteredWorkers.length === 0 ? (
-          <div className="py-12 text-center text-muted-foreground border-2 border-dashed border-border rounded-2xl">
-            <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
-            <p>{workers.length === 0 ? "Ainda não há trabalhadores. Adicione o primeiro." : "Nenhum trabalhador corresponde à pesquisa."}</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredWorkers.map(worker => (
-              <div
-                key={worker.id}
-                className={`bg-card border rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow group flex flex-col ${
-                  worker.active ? "border-border" : "border-destructive/30 bg-muted/20 opacity-80"
-                }`}
-                data-testid={`worker-card-${worker.id}`}
-              >
-                <div className="flex justify-between items-start mb-4 gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className={`font-bold text-lg truncate ${worker.active ? "text-foreground" : "text-muted-foreground line-through"}`} data-testid={`text-worker-name-${worker.id}`}>
-                        {worker.name}
-                      </h3>
-                      {!worker.active && (
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-destructive/10 text-destructive border border-destructive/30">
-                          Inativo
+        {/* Table */}
+        <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
+          {isLoading ? (
+            <div className="flex justify-center p-10"><Spinner /></div>
+          ) : workers.length === 0 ? (
+            <TableEmpty icon={<Users />}>Ainda não há trabalhadores. Adicione o primeiro.</TableEmpty>
+          ) : filteredWorkers.length === 0 ? (
+            <TableEmpty icon={<Search />}>Nenhum trabalhador corresponde à pesquisa ou ao filtro.</TableEmpty>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className={tableClass}>
+                <thead className={theadClass}>
+                  <tr>
+                    <SortTh sortKey="id" sort={sort} onSort={toggleSort} className="hidden sm:table-cell">ID</SortTh>
+                    <SortTh sortKey="name" sort={sort} onSort={toggleSort}>Nome</SortTh>
+                    <SortTh sortKey="active" sort={sort} onSort={toggleSort} align="center">Estado</SortTh>
+                    <th className={`${thClass} text-right`}><span className="sr-only">Ações</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredWorkers.map(worker => (
+                    <tr
+                      key={worker.id}
+                      className={`${trClass} ${worker.active ? "" : "bg-muted/20"}`}
+                      data-testid={`worker-card-${worker.id}`}
+                    >
+                      <td className={`${tdClass} font-mono text-xs font-bold text-muted-foreground hidden sm:table-cell`}>{worker.id}</td>
+                      <td className={`${tdClass} ${workerTdClass}`} data-testid={`text-worker-name-${worker.id}`}>
+                        {/* The ID has its own column from sm up; on phones it sits under the name. */}
+                        <span className="block truncate font-bold">
+                          <span className={worker.active ? "text-foreground" : "text-muted-foreground line-through"} title={worker.name}>{worker.name}</span>
                         </span>
-                      )}
-                    </div>
-                    <span className="inline-flex mt-1 items-center gap-1 bg-muted px-2 py-1 rounded text-xs font-mono font-medium text-muted-foreground">
-                      <UserCheck className="w-3 h-3" /> {worker.id}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => toggleActive({ id: worker.id, name: worker.name, active: worker.active })}
-                      disabled={togglingId === worker.id}
-                      className={`p-2 rounded-lg transition-colors ${
-                        worker.active
-                          ? "text-success hover:bg-success/10"
-                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                      } disabled:opacity-50`}
-                      title={worker.active ? "Desativar trabalhador" : "Ativar trabalhador"}
-                      aria-label={worker.active ? "Desativar trabalhador" : "Ativar trabalhador"}
-                      data-testid={`button-toggle-active-${worker.id}`}
-                      aria-pressed={worker.active}
-                    >
-                      {worker.active ? <Power className="w-4 h-4" /> : <PowerOff className="w-4 h-4" />}
-                    </button>
-                    <button
-                      onClick={() => setSelectedEdit({ id: worker.id, name: worker.name, active: worker.active })}
-                      className="p-2 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                      title="Editar trabalhador"
-                      aria-label="Editar trabalhador"
-                      data-testid={`button-edit-worker-${worker.id}`}
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="mt-auto pt-4 grid grid-cols-3 gap-2">
-                  <button
-                    onClick={() => setSelectedQR({ id: worker.id, name: worker.name })}
-                    className="flex items-center justify-center gap-2 bg-secondary text-secondary-foreground py-2.5 rounded-lg font-medium hover:bg-secondary/80 transition-colors text-sm"
-                  >
-                    <QrCode className="w-4 h-4" />
-                    QR
-                  </button>
-                  <button
-                    onClick={() => setSelectedBarcode({ id: worker.id, name: worker.name })}
-                    className="flex items-center justify-center gap-2 bg-primary/10 text-primary py-2.5 rounded-lg font-bold hover:bg-primary/20 transition-colors text-sm"
-                  >
-                    <Barcode className="w-4 h-4" />
-                    Barras
-                  </button>
-                  <button
-                    onClick={() => setSelectedTimesheet({ id: worker.id, name: worker.name })}
-                    className="flex items-center justify-center gap-2 bg-muted text-muted-foreground py-2.5 rounded-lg font-bold hover:bg-muted/70 transition-colors text-sm"
-                  >
-                    <Clock className="w-4 h-4" />
-                    Horas
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+                        <span className="block sm:hidden text-[11px] leading-tight text-muted-foreground font-mono">{worker.id}</span>
+                      </td>
+                      <td className={`${tdClass} px-1 sm:px-3 text-center`}>
+                        <button
+                          onClick={() => toggleActive({ id: worker.id, name: worker.name, active: worker.active })}
+                          disabled={togglingId === worker.id}
+                          role="switch"
+                          aria-checked={worker.active}
+                          aria-label={`${worker.name}: ${worker.active ? "ativo" : "inativo"}`}
+                          title={worker.active ? "Desativar trabalhador" : "Ativar trabalhador"}
+                          className={`inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-2.5 rounded-full text-xs font-bold border transition-colors disabled:opacity-50 ${
+                            worker.active
+                              ? "bg-success/10 border-success/30 text-success hover:bg-success/20"
+                              : "bg-destructive/10 border-destructive/30 text-destructive hover:bg-destructive/20"
+                          }`}
+                          data-testid={`button-toggle-active-${worker.id}`}
+                        >
+                          {worker.active ? <Power className="w-3.5 h-3.5" /> : <PowerOff className="w-3.5 h-3.5" />}
+                          <span className="hidden sm:inline">{worker.active ? "Ativo" : "Inativo"}</span>
+                        </button>
+                      </td>
+                      <td className={`${tdClass} pl-0 pr-1 sm:px-3 text-right whitespace-nowrap`}>
+                        <button
+                          onClick={() => setSelectedQR({ id: worker.id, name: worker.name })}
+                          className={`${rowActionClass} sm:w-auto sm:px-2.5 sm:gap-1.5 text-xs font-bold text-foreground hover:bg-muted`}
+                          title="Cartão QR" aria-label="Cartão QR"
+                        >
+                          <QrCode className="w-4 h-4" /><span className="hidden sm:inline">QR</span>
+                        </button>
+                        <button
+                          onClick={() => setSelectedBarcode({ id: worker.id, name: worker.name })}
+                          className={`${rowActionClass} sm:w-auto sm:px-2.5 sm:gap-1.5 text-xs font-bold text-foreground hover:bg-muted`}
+                          title="Código de barras" aria-label="Código de barras"
+                        >
+                          <Barcode className="w-4 h-4" /><span className="hidden sm:inline">Barras</span>
+                        </button>
+                        <button
+                          onClick={() => setSelectedTimesheet({ id: worker.id, name: worker.name })}
+                          className={`${rowActionClass} sm:w-auto sm:px-2.5 sm:gap-1.5 text-xs font-bold text-primary hover:bg-primary/10`}
+                          title="Folha de horas" aria-label="Folha de horas"
+                        >
+                          <Clock className="w-4 h-4" /><span className="hidden sm:inline">Horas</span>
+                        </button>
+                        <button
+                          onClick={() => setSelectedEdit({ id: worker.id, name: worker.name, active: worker.active })}
+                          className={`${rowActionClass} text-muted-foreground hover:bg-muted hover:text-foreground`}
+                          title="Editar trabalhador" aria-label="Editar trabalhador"
+                          data-testid={`button-edit-worker-${worker.id}`}
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
 
       </div>
 

@@ -24,10 +24,22 @@ import { bulkUpdateShifts, errorMessage } from "@/lib/api";
 import { fmtHours, fmtTime, localDateTimeToISO, todayISO } from "@/lib/format";
 import { Link } from "wouter";
 import { Spinner } from "@/components/Spinner";
+import { SearchInput } from "@/components/SearchInput";
+import { FilterBar, FilterChips, FilterSummary } from "@/components/FilterChips";
+import { SortTh, TableEmpty, WorkerCell, workerTdClass, rowActionClass, tableClass, tdClass, thClass, theadClass, trClass } from "@/components/DataTable";
+import { useSort } from "@/hooks/use-sort";
+import { compareValues, matchesQuery, type SortDir } from "@/lib/search";
 
 type StatusFilter = "all" | "pending" | "in" | "done";
 
 type EntryLike = { checkInAt: string | null; checkOutAt: string | null };
+type ShiftFilter = "all" | "open" | "closed";
+type TimeSortKey = "name" | "in" | "out" | "hours";
+const TIME_SORT_DIRS: Partial<Record<TimeSortKey, SortDir>> = { name: "asc", in: "asc", out: "asc" };
+
+const STATUS_LABEL = { pending: "por entrar", in: "no terreno", done: "já saiu" } as const;
+const STATUS_DOT = { pending: "bg-destructive/60", in: "bg-success", done: "bg-muted-foreground/40" } as const;
+
 const entryStatus = (e: EntryLike): Exclude<StatusFilter, "all"> =>
   !e.checkInAt ? "pending" : e.checkOutAt ? "done" : "in";
 
@@ -52,6 +64,10 @@ export default function AttendancePage() {
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
+  const { sort: entrySort, toggle: toggleEntrySort } = useSort<TimeSortKey>({ key: "name", dir: "asc" }, TIME_SORT_DIRS);
+  const [shiftSearch, setShiftSearch] = useState("");
+  const [shiftFilter, setShiftFilter] = useState<ShiftFilter>("all");
+  const { sort: shiftSort, toggle: toggleShiftSort } = useSort<TimeSortKey>({ key: "name", dir: "asc" }, TIME_SORT_DIRS);
 
   const { data: entries = [], refetch, isFetching, isLoading, isError } = useListAttendance(undefined, {
     query: { refetchInterval: 30_000 } as any,
@@ -80,12 +96,49 @@ export default function AttendancePage() {
   // What the operator sees after the status chips and the search box.
   // "Seleccionar todos" and the counter act on this list, not on everyone.
   const visibleEntries = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const { key, dir } = entrySort;
     return entries
       .filter(e => statusFilter === "all" || entryStatus(e) === statusFilter)
-      .filter(e => !q || e.workerName.toLowerCase().includes(q) || e.workerId.toLowerCase().includes(q))
-      .sort((a, b) => a.workerName.localeCompare(b.workerName, "pt"));
-  }, [entries, statusFilter, search]);
+      .filter(e => matchesQuery(search, e.workerName, e.workerId))
+      .sort((a, b) => {
+        const byName = compareValues(a.workerName, b.workerName, "asc");
+        switch (key) {
+          case "in": return compareValues(a.checkInAt, b.checkInAt, dir) || byName;
+          case "out": return compareValues(a.checkOutAt, b.checkOutAt, dir) || byName;
+          case "hours": return compareValues(a.hoursWorked, b.hoursWorked, dir) || byName;
+          default: return compareValues(a.workerName, b.workerName, dir);
+        }
+      });
+  }, [entries, statusFilter, search, entrySort]);
+
+  // ── Shifts modal: search, open/closed filter, sort ──
+  const openShiftCount = useMemo(() => shifts.filter(s => !s.checkOutAt).length, [shifts]);
+  const visibleShifts = useMemo(() => {
+    const { key, dir } = shiftSort;
+    return shifts
+      .filter(s => shiftFilter === "all" || (shiftFilter === "open") === !s.checkOutAt)
+      .filter(s => matchesQuery(shiftSearch, s.workerName, s.workerId))
+      .sort((a, b) => {
+        const byName = compareValues(a.workerName, b.workerName, "asc");
+        switch (key) {
+          case "in": return compareValues(a.checkInAt, b.checkInAt, dir) || byName;
+          case "out": return compareValues(a.checkOutAt, b.checkOutAt, dir) || byName;
+          case "hours": return compareValues(a.hoursWorked, b.hoursWorked, dir) || byName;
+          default: return compareValues(a.workerName, b.workerName, dir) || compareValues(a.checkInAt, b.checkInAt, "asc");
+        }
+      });
+  }, [shifts, shiftFilter, shiftSearch, shiftSort]);
+  const allVisibleShiftsSelected = visibleShifts.length > 0 && visibleShifts.every(s => selectedShiftIds.has(s.id ?? 0));
+  const toggleVisibleShifts = () => {
+    setSelectedShiftIds(prev => {
+      const next = new Set(prev);
+      for (const s of visibleShifts) {
+        if (allVisibleShiftsSelected) next.delete(s.id ?? 0);
+        else next.add(s.id ?? 0);
+      }
+      return next;
+    });
+  };
 
   const today = format(new Date(), "EEEE, d 'de' MMMM yyyy", { locale: pt });
 
@@ -109,11 +162,11 @@ export default function AttendancePage() {
     setSelected(new Set());
   };
 
-  const FILTERS: { key: StatusFilter; label: string; count: number }[] = [
-    { key: "all", label: "Todos", count: stats.total },
-    { key: "pending", label: "Por entrar", count: stats.pending },
-    { key: "in", label: "No terreno", count: stats.checkedIn },
-    { key: "done", label: "Já saíram", count: stats.done },
+  const FILTERS: { value: StatusFilter; label: string; count: number }[] = [
+    { value: "all", label: "Todos", count: stats.total },
+    { value: "pending", label: "Por entrar", count: stats.pending },
+    { value: "in", label: "No terreno", count: stats.checkedIn },
+    { value: "done", label: "Já saíram", count: stats.done },
   ];
 
   const doCheckInSelected = async () => {
@@ -245,7 +298,7 @@ export default function AttendancePage() {
 
   return (
     <>
-      <div className="p-4 sm:p-6 max-w-3xl mx-auto space-y-6 pb-32">
+      <div className="p-4 sm:p-6 max-w-3xl mx-auto space-y-3 pb-32">
         {/* Header */}
         <div className="bg-card rounded-2xl shadow-sm border border-border p-6">
           <div className="flex items-center justify-between mb-4">
@@ -282,141 +335,130 @@ export default function AttendancePage() {
           </p>
         </div>
 
-        {/* Filters */}
-        <div className="space-y-3">
-          <div className="no-scrollbar flex gap-2 overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0" role="tablist" aria-label="Filtrar por estado">
-            {FILTERS.map(f => (
-              <button
-                key={f.key}
-                role="tab"
-                aria-selected={statusFilter === f.key}
-                onClick={() => changeFilter(f.key)}
-                className={`shrink-0 px-4 py-2.5 rounded-full text-sm font-bold border transition-colors ${
-                  statusFilter === f.key
-                    ? "bg-primary text-primary-foreground border-primary"
-                    : "bg-card text-muted-foreground border-border hover:bg-muted/50"
-                }`}
-                data-testid={`filter-${f.key}`}
-              >
-                {f.label} <span className="opacity-70">{f.count}</span>
+        {/* Search + filters (sticky under the header) */}
+        <div className="sticky top-[4.25rem] z-10 space-y-1.5">
+          <FilterBar className="shadow-sm">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Nome ou ID…"
+              label="Pesquisar trabalhadores"
+              className="flex-1 basis-40"
+              testId="search-attendance"
+            />
+            <FilterChips<StatusFilter>
+              label="Filtrar por estado"
+              value={statusFilter}
+              onChange={changeFilter}
+              options={FILTERS}
+            />
+          </FilterBar>
+        </div>
+        <FilterSummary
+          shown={visibleEntries.length}
+          total={entries.length}
+          noun={["trabalhador", "trabalhadores"]}
+          onClear={() => { changeFilter("all"); setSearch(""); }}
+        >
+          {selected.size > 0 && (
+            <span>
+              · <strong className="text-primary tabular-nums">{selected.size}</strong> seleccionado{selected.size === 1 ? "" : "s"}{" "}
+              <button type="button" onClick={() => setSelected(new Set())} className="font-bold text-primary hover:underline">
+                (desmarcar)
               </button>
-            ))}
-          </div>
-          {entries.length > 8 && (
-            <div className="relative">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground pointer-events-none" />
-              <input
-                type="search"
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                placeholder="Pesquisar por nome ou ID…"
-                aria-label="Pesquisar trabalhadores"
-                className="w-full bg-card border-2 border-border rounded-xl pl-12 pr-4 py-3 font-medium focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all"
-              />
-            </div>
+            </span>
           )}
-        </div>
-
-        {/* Selection toolbar */}
-        <div className="bg-card rounded-2xl shadow-sm border border-border p-3 flex items-center justify-between sticky top-[4.5rem] z-10">
-          <button
-            onClick={toggleAll}
-            disabled={visibleEntries.length === 0}
-            className="disabled:opacity-40 flex items-center gap-2 px-3 py-2 text-sm font-bold text-foreground hover:bg-muted/50 rounded-lg transition-colors whitespace-nowrap"
-          >
-            {allSelected
-              ? <CheckSquare className="w-5 h-5 text-primary" />
-              : <Square className="w-5 h-5 text-muted-foreground" />}
-            {allSelected ? "Desmarcar todos" : "Seleccionar todos"}
-          </button>
-          <span className="text-sm font-bold text-muted-foreground whitespace-nowrap pr-2">
-            {selected.size} de {visibleEntries.length}<span className="hidden sm:inline"> seleccionado{selected.size === 1 ? "" : "s"}</span>
-          </span>
-        </div>
+        </FilterSummary>
 
         {/* Worker list */}
-        <div className="bg-card rounded-2xl shadow-sm border border-border overflow-hidden">
+        <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
           {isLoading ? (
-            <div className="py-12 flex justify-center"><Spinner /></div>
+            <div className="py-10 flex justify-center"><Spinner /></div>
           ) : isError ? (
-            <div className="py-12 px-6 text-center text-destructive font-medium">
-              <p>Não foi possível carregar as entradas. Verifique a ligação.</p>
-              <button onClick={() => refetch()} className="mt-4 px-5 py-2.5 rounded-xl bg-destructive/10 font-bold hover:bg-destructive/20">
+            <TableEmpty>
+              <p className="text-destructive font-medium">Não foi possível carregar as entradas. Verifique a ligação.</p>
+              <button onClick={() => refetch()} className="mt-3 px-4 py-2 rounded-lg bg-destructive/10 text-destructive font-bold hover:bg-destructive/20">
                 Tentar de novo
               </button>
-            </div>
+            </TableEmpty>
           ) : entries.length === 0 ? (
-            <div className="py-12 px-6 text-center text-muted-foreground">
-              <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
+            <TableEmpty icon={<Users />}>
               <p>Ainda não há trabalhadores ativos.</p>
-              <Link href="/workers" className="mt-4 inline-flex px-5 py-2.5 rounded-xl bg-primary/10 text-primary font-bold hover:bg-primary/20">
+              <Link href="/workers" className="mt-3 inline-flex px-4 py-2 rounded-lg bg-primary/10 text-primary font-bold hover:bg-primary/20">
                 Adicionar em Equipa
               </Link>
-            </div>
+            </TableEmpty>
           ) : visibleEntries.length === 0 ? (
-            <div className="py-12 px-6 text-center text-muted-foreground">
-              <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
-              <p>Ninguém neste filtro.</p>
-              <button onClick={() => { changeFilter("all"); setSearch(""); }} className="mt-4 px-5 py-2.5 rounded-xl bg-primary/10 text-primary font-bold hover:bg-primary/20">
-                Ver todos
-              </button>
-            </div>
+            <TableEmpty icon={<Search />}>Ninguém corresponde à pesquisa ou ao filtro.</TableEmpty>
           ) : (
-            <ul className="divide-y divide-border">
-              {visibleEntries.map((e) => {
-                const isIn = !!e.checkInAt && !e.checkOutAt;
-                const isDone = !!e.checkInAt && !!e.checkOutAt;
-                const isChecked = selected.has(e.workerId);
-
-                return (
-                  <li
-                    key={e.workerId}
-                    role="checkbox"
-                    aria-checked={isChecked}
-                    aria-label={`${e.workerName} (${e.workerId})`}
-                    tabIndex={0}
-                    className={`p-4 flex items-center gap-3 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-primary ${
-                      isChecked ? "bg-primary/5" : "hover:bg-muted/30"
-                    }`}
-                    onClick={() => toggle(e.workerId)}
-                    onKeyDown={ev => {
-                      if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); toggle(e.workerId); }
-                    }}
-                  >
-                    {/* Checkbox */}
-                    <div className="shrink-0">
-                      {isChecked
-                        ? <CheckSquare className="w-6 h-6 text-primary" />
-                        : <Square className="w-6 h-6 text-muted-foreground" />}
-                    </div>
-
-                    {/* Status dot */}
-                    <div className={`shrink-0 w-9 h-9 rounded-full flex items-center justify-center ${
-                      isIn ? "bg-success/15 text-success" :
-                      isDone ? "bg-muted text-muted-foreground" :
-                      "bg-destructive/10 text-destructive"
-                    }`}>
-                      {isIn ? <CheckCircle2 className="w-5 h-5" /> :
-                       isDone ? <Hourglass className="w-5 h-5" /> :
-                       <Circle className="w-5 h-5" />}
-                    </div>
-
-                    {/* Info */}
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-foreground truncate">{e.workerName}</p>
-                      <p className="text-xs text-muted-foreground font-mono">{e.workerId}</p>
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-[11px] text-muted-foreground">
-                        <span>Entrada: <strong className="text-foreground">{fmtTime(e.checkInAt)}</strong></span>
-                        <span>Saída: <strong className="text-foreground">{fmtTime(e.checkOutAt)}</strong></span>
-                        {e.hoursWorked !== null && (
-                          <span>Total: <strong className="text-primary">{fmtShiftHours(e.hoursWorked)}</strong></span>
-                        )}
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+            <table className={tableClass}>
+              <thead className={theadClass}>
+                <tr>
+                  <th className={`${thClass} w-10 pr-0`}>
+                    <button
+                      onClick={toggleAll}
+                      role="checkbox"
+                      aria-checked={allSelected}
+                      aria-label={allSelected ? "Desmarcar todos os visíveis" : "Seleccionar todos os visíveis"}
+                      title={allSelected ? "Desmarcar todos" : "Seleccionar todos"}
+                      className="flex items-center justify-center w-8 h-8 -my-1 rounded-md hover:bg-muted"
+                      data-testid="button-select-all"
+                    >
+                      {allSelected
+                        ? <CheckSquare className="w-5 h-5 text-primary" />
+                        : <Square className="w-5 h-5" />}
+                    </button>
+                  </th>
+                  <SortTh sortKey="name" sort={entrySort} onSort={toggleEntrySort}>Trabalhador</SortTh>
+                  <SortTh sortKey="in" sort={entrySort} onSort={toggleEntrySort} align="center">Entrada</SortTh>
+                  <SortTh sortKey="out" sort={entrySort} onSort={toggleEntrySort} align="center">Saída</SortTh>
+                  <SortTh sortKey="hours" sort={entrySort} onSort={toggleEntrySort} align="right" className="hidden sm:table-cell">Horas</SortTh>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleEntries.map((e) => {
+                  const status = entryStatus(e);
+                  const isChecked = selected.has(e.workerId);
+                  return (
+                    <tr
+                      key={e.workerId}
+                      role="checkbox"
+                      aria-checked={isChecked}
+                      aria-label={`${e.workerName} (${e.workerId}) — ${STATUS_LABEL[status]}`}
+                      tabIndex={0}
+                      className={`${trClass} cursor-pointer select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary ${
+                        isChecked ? "bg-primary/5 hover:bg-primary/10" : ""
+                      }`}
+                      onClick={() => toggle(e.workerId)}
+                      onKeyDown={ev => {
+                        if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); toggle(e.workerId); }
+                      }}
+                      data-testid={`attendance-row-${e.workerId}`}
+                    >
+                      <td className={`${tdClass} pr-0`}>
+                        <span className="flex items-center justify-center w-8 h-8">
+                          {isChecked
+                            ? <CheckSquare className="w-5 h-5 text-primary" />
+                            : <Square className="w-5 h-5 text-muted-foreground" />}
+                        </span>
+                      </td>
+                      <td className={`${tdClass} ${workerTdClass}`}>
+                        <WorkerCell
+                          name={e.workerName}
+                          id={e.workerId}
+                          leading={<span className={`shrink-0 w-2.5 h-2.5 rounded-full ${STATUS_DOT[status]}`} title={STATUS_LABEL[status]} />}
+                        />
+                      </td>
+                      <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>{fmtTime(e.checkInAt)}</td>
+                      <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>{fmtTime(e.checkOutAt)}</td>
+                      <td className={`${tdClass} text-right font-bold text-primary tabular-nums hidden sm:table-cell`}>
+                        {e.hoursWorked !== null ? fmtShiftHours(e.hoursWorked) : <span className="font-normal text-muted-foreground">—</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           )}
         </div>
       </div>
@@ -507,50 +549,88 @@ export default function AttendancePage() {
               </div>
             </div>
 
+            {/* Shift filters */}
+            {shifts.length > 0 && (
+              <div className="px-3 py-2 border-b border-border space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <SearchInput
+                    value={shiftSearch}
+                    onChange={setShiftSearch}
+                    placeholder="Nome ou ID…"
+                    label="Pesquisar turnos"
+                    className="flex-1 basis-40"
+                    testId="search-shifts"
+                  />
+                  <FilterChips<ShiftFilter>
+                    label="Filtrar turnos"
+                    value={shiftFilter}
+                    onChange={setShiftFilter}
+                    testIdPrefix="shift-filter"
+                    options={[
+                      { value: "all", label: "Todos", count: shifts.length },
+                      { value: "open", label: "Abertos", count: openShiftCount },
+                      { value: "closed", label: "Fechados", count: shifts.length - openShiftCount },
+                    ]}
+                  />
+                </div>
+                <FilterSummary
+                  shown={visibleShifts.length}
+                  total={shifts.length}
+                  noun={["turno", "turnos"]}
+                  onClear={() => { setShiftSearch(""); setShiftFilter("all"); }}
+                >
+                  {selectedShiftIds.size > 0 && <span>· <strong className="text-primary tabular-nums">{selectedShiftIds.size}</strong> seleccionado{selectedShiftIds.size === 1 ? "" : "s"}</span>}
+                </FilterSummary>
+              </div>
+            )}
+
             {/* Shift list */}
             <div className="flex-1 overflow-auto">
               {shifts.length === 0 ? (
-                <div className="p-12 text-center text-muted-foreground">
-                  <Clock className="w-12 h-12 mx-auto mb-3 opacity-20" />
+                <TableEmpty icon={<Clock />}>
                   <p>Sem turnos neste dia.</p>
                   <button
                     onClick={handleAddShift}
-                    className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-primary/10 text-primary font-bold rounded-xl hover:bg-primary/20"
+                    className="mt-3 inline-flex items-center gap-2 px-4 py-2 bg-primary/10 text-primary font-bold rounded-lg hover:bg-primary/20"
                   >
                     <Plus className="w-4 h-4" /> Adicionar turno
                   </button>
-                </div>
+                </TableEmpty>
+              ) : visibleShifts.length === 0 ? (
+                <TableEmpty icon={<Search />}>Nenhum turno corresponde à pesquisa ou ao filtro.</TableEmpty>
               ) : (
-                <table className="w-full text-left">
-                  <thead className="bg-muted/50 sticky top-0">
+                <table className={tableClass}>
+                  <thead className={theadClass}>
                     <tr>
-                      <th className="p-3">
+                      <th className={`${thClass} w-10 pr-0`}>
                         <button
-                          onClick={toggleAllShifts}
-                          className="text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1"
+                          onClick={toggleVisibleShifts}
+                          role="checkbox"
+                          aria-checked={allVisibleShiftsSelected}
+                          aria-label={allVisibleShiftsSelected ? "Desmarcar turnos visíveis" : "Seleccionar turnos visíveis"}
+                          className="flex items-center justify-center w-8 h-8 -my-1 rounded-md hover:bg-muted"
                         >
-                          {selectedShiftIds.size === shifts.length
-                            ? <><CheckSquare className="w-4 h-4 text-primary" /> Desmarcar</>
-                            : <><Square className="w-4 h-4" /> Todos</>
-                          }
+                          {allVisibleShiftsSelected
+                            ? <CheckSquare className="w-5 h-5 text-primary" />
+                            : <Square className="w-5 h-5" />}
                         </button>
                       </th>
-                      <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground">Trabalhador</th>
-                      <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Entrada</th>
-                      <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Saída</th>
-                      <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right hidden sm:table-cell">Horas</th>
-                      <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Ações</th>
+                      <SortTh sortKey="name" sort={shiftSort} onSort={toggleShiftSort}>Trabalhador</SortTh>
+                      <SortTh sortKey="in" sort={shiftSort} onSort={toggleShiftSort} align="center">Entrada</SortTh>
+                      <SortTh sortKey="out" sort={shiftSort} onSort={toggleShiftSort} align="center">Saída</SortTh>
+                      <SortTh sortKey="hours" sort={shiftSort} onSort={toggleShiftSort} align="right" className="hidden sm:table-cell">Horas</SortTh>
+                      <th className={`${thClass} px-0 sm:px-3 text-right`}><span className="sr-only">Ações</span></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {shifts.map((s) => {
+                    {visibleShifts.map((s) => {
                       const isChecked = selectedShiftIds.has(s.id ?? 0);
                       return (
-                        <tr key={s.id} className="border-b border-border/50 hover:bg-muted/20">
-                          <td className="p-3">
+                        <tr key={s.id} className={`${trClass} ${isChecked ? "bg-primary/5" : ""}`}>
+                          <td className={`${tdClass} pr-0`}>
                             <button
                               onClick={() => toggleShift(s.id ?? 0)}
-                              className="text-muted-foreground hover:text-foreground"
+                              className="flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:bg-muted"
                               role="checkbox"
                               aria-checked={isChecked}
                               aria-label={`Seleccionar turno de ${s.workerName}`}
@@ -561,22 +641,19 @@ export default function AttendancePage() {
                               }
                             </button>
                           </td>
-                          <td className="p-3">
-                            <p className="font-bold text-foreground">{s.workerName}</p>
-                            <p className="text-xs text-muted-foreground font-mono">{s.workerId}</p>
+                          <td className={`${tdClass} ${workerTdClass}`}><WorkerCell name={s.workerName} id={s.workerId} /></td>
+                          <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>{fmtTime(s.checkInAt)}</td>
+                          <td className={`${tdClass} px-1.5 sm:px-3 text-center font-mono tabular-nums whitespace-nowrap`}>
+                            {s.checkOutAt ? fmtTime(s.checkOutAt) : <span className="font-sans text-xs font-bold px-2 py-0.5 rounded-full bg-success/15 text-success">aberto</span>}
                           </td>
-                          <td className="p-3 text-center font-mono text-foreground">{fmtTime(s.checkInAt)}</td>
-                          <td className="p-3 text-center font-mono text-foreground">{fmtTime(s.checkOutAt)}</td>
-                          <td className="p-3 text-right font-bold text-foreground hidden sm:table-cell">{fmtShiftHours(s.hoursWorked)}</td>
-                          <td className="p-3 text-center">
-                            <div className="flex items-center justify-center gap-2">
-                              <button onClick={() => setShiftDraft({ mode: "edit", id: s.id ?? 0, date: s.date, checkInAt: s.checkInAt, checkOutAt: s.checkOutAt })} className="p-2 rounded-lg hover:bg-primary/10 text-primary transition-colors" title="Editar turno" aria-label="Editar turno">
-                                <Pencil className="w-4 h-4" />
-                              </button>
-                              <button onClick={() => handleDeleteShift(s.id ?? 0)} className="p-2 rounded-lg hover:bg-destructive/10 text-destructive transition-colors" title="Apagar turno" aria-label="Apagar turno">
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
+                          <td className={`${tdClass} text-right font-bold tabular-nums hidden sm:table-cell`}>{fmtShiftHours(s.hoursWorked)}</td>
+                          <td className={`${tdClass} px-0 sm:px-3 text-right whitespace-nowrap`}>
+                            <button onClick={() => setShiftDraft({ mode: "edit", id: s.id ?? 0, date: s.date, checkInAt: s.checkInAt, checkOutAt: s.checkOutAt })} className={`${rowActionClass} hover:bg-primary/10 text-primary`} title="Editar turno" aria-label="Editar turno">
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button onClick={() => handleDeleteShift(s.id ?? 0)} className={`${rowActionClass} hover:bg-destructive/10 text-destructive`} title="Apagar turno" aria-label="Apagar turno">
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </td>
                         </tr>
                       );

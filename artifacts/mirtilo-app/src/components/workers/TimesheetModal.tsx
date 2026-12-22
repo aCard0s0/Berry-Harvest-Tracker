@@ -219,18 +219,18 @@ export function TimesheetModal({ worker, onClose }: { worker: { id: string; name
           </button>
         </div>
       ) : (
-        <table className="w-full text-left">
+        <table className="w-full text-left text-sm">
           <thead className="bg-muted/50 sticky top-0">
             <tr>
-              <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground">Data</th>
-              <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Entrada</th>
-              <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Saída</th>
-              <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-right">Horas</th>
-              <th className="p-3 font-bold text-xs uppercase tracking-wider text-warning-foreground/80 text-center" title="Ocorrências de qualidade">
+              <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider whitespace-nowrap text-muted-foreground">Data</th>
+              <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider whitespace-nowrap text-muted-foreground text-center">Entrada</th>
+              <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider whitespace-nowrap text-muted-foreground text-center">Saída</th>
+              <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider whitespace-nowrap text-muted-foreground text-right">Horas</th>
+              <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider whitespace-nowrap text-warning-foreground/80 text-center" title="Ocorrências de qualidade">
                 <AlertTriangle className="w-3.5 h-3.5 inline" /> Ocor.
               </th>
-              <th className="p-3 font-bold text-xs uppercase tracking-wider text-primary text-right">Valor (€)</th>
-              <th className="p-3 font-bold text-xs uppercase tracking-wider text-muted-foreground text-center">Ações</th>
+              <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider whitespace-nowrap text-primary text-right">Valor (€)</th>
+              <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider whitespace-nowrap text-muted-foreground text-center">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -243,7 +243,7 @@ export function TimesheetModal({ worker, onClose }: { worker: { id: string; name
               return shifts.map((s, idx) => (
                 <tr key={s.id} className="border-b border-border/50 hover:bg-muted/20" data-testid={`timesheet-row-${s.id}`}>
                   {idx === 0 && (
-                    <td className="p-3 font-medium text-foreground align-top" rowSpan={rows}>
+                    <td className="px-3 py-2 font-medium text-foreground align-top" rowSpan={rows}>
                       <div>{fmtDate(d.date)}</div>
                       {rows > 1 && (
                         <div className="text-xs text-muted-foreground mt-1">{rows} turnos · {fmtHours(d.hoursWorked)}</div>
@@ -257,11 +257,11 @@ export function TimesheetModal({ worker, onClose }: { worker: { id: string; name
                       </button>
                     </td>
                   )}
-                  <td className="p-3 text-center font-mono text-foreground">{fmtTime(s.checkInAt)}</td>
-                  <td className="p-3 text-center font-mono text-foreground">{fmtTime(s.checkOutAt)}</td>
-                  <td className="p-3 text-right font-bold text-foreground">{fmtHours(s.hoursWorked)}</td>
+                  <td className="px-3 py-2 text-center font-mono text-foreground">{fmtTime(s.checkInAt)}</td>
+                  <td className="px-3 py-2 text-center font-mono text-foreground">{fmtTime(s.checkOutAt)}</td>
+                  <td className="px-3 py-2 text-right font-bold text-foreground">{fmtHours(s.hoursWorked)}</td>
                   {idx === 0 && (
-                    <td className="p-3 text-center align-top" rowSpan={rows}>
+                    <td className="px-3 py-2 text-center align-top" rowSpan={rows}>
                       {d.totalIssues > 0 ? (
                         <div className="inline-flex items-center gap-1" title={
                           QUALITY_ISSUES
@@ -284,7 +284,7 @@ export function TimesheetModal({ worker, onClose }: { worker: { id: string; name
                       )}
                     </td>
                   )}
-                  <td className="p-3 text-right">
+                  <td className="px-3 py-2 text-right">
                     {s.pay !== null && s.pay !== undefined ? (
                       <span className="bg-success/10 text-success px-2.5 py-1 rounded-lg font-bold">
                         {s.pay.toFixed(2)}
@@ -293,7 +293,7 @@ export function TimesheetModal({ worker, onClose }: { worker: { id: string; name
                       <span className="text-muted-foreground">—</span>
                     )}
                   </td>
-                  <td className="p-3 text-center">
+                  <td className="px-3 py-2 text-center">
                     <div className="flex items-center justify-center gap-2">
                       <button onClick={() => setShiftDraft({ mode: "edit", id: s.id, date: d.date, checkInAt: s.checkInAt, checkOutAt: s.checkOutAt })} className="p-2 rounded-lg hover:bg-primary/10 text-primary transition-colors" title="Editar turno" aria-label="Editar turno">
                         <Pencil className="w-4 h-4" />
@@ -310,12 +310,12 @@ export function TimesheetModal({ worker, onClose }: { worker: { id: string; name
           {ts.days.length > 0 && (
             <tfoot className="bg-muted/40 border-t-2 border-border sticky bottom-0">
               <tr>
-                <td className="p-3 font-display font-bold uppercase text-foreground" colSpan={3}>Total</td>
-                <td className="p-3 text-right font-display font-black text-foreground text-lg">{ts.totalHours.toFixed(2)} h</td>
-                <td className="p-3 text-center font-display font-black text-warning-foreground/80 text-lg">
+                <td className="px-3 py-2 font-display font-bold uppercase text-foreground" colSpan={3}>Total</td>
+                <td className="px-3 py-2 text-right font-display font-black text-foreground">{ts.totalHours.toFixed(2)} h</td>
+                <td className="px-3 py-2 text-center font-display font-black text-warning-foreground/80">
                   {ts.days.reduce((acc, d) => acc + (d.totalIssues ?? 0), 0)}
                 </td>
-                <td className="p-3 text-right font-display font-black text-primary text-lg">
+                <td className="px-3 py-2 text-right font-display font-black text-primary">
                   {ts.totalPay !== null ? `${ts.totalPay.toFixed(2)} €` : "—"}
                 </td>
                 <td />

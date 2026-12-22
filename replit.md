@@ -100,6 +100,17 @@ Suporta pistolas HID tipo **Iatech BCST-35** (USB ou Bluetooth, modo teclado). D
 - `lib/supabase.ts` — `logAccess(role)`: registo de acessos, sem bloquear o login (cliente Supabase carregado a pedido)
 - `hooks/use-online.ts` — Estado da ligação; o `Layout` mostra um aviso quando não há internet
 
+## Tabelas, pesquisa e filtros
+
+Todas as listagens usam as mesmas peças, para ficarem compactas e coerentes:
+
+- `components/DataTable.tsx` — classes de tabela compacta (`tableClass`, `thClass`, `tdClass`, `trClass`), `SortTh` (cabeçalho ordenável), `WorkerCell` (nome + ID, empilhados no telemóvel) e `TableEmpty`.
+- `components/SearchInput.tsx` — caixa de pesquisa com botão de limpar; usar com `matchesQuery` de `lib/search.ts` (ignora acentos, várias palavras em qualquer ordem).
+- `components/FilterChips.tsx` — `FilterBar`, `FilterChips` (escolha única com contagens), `ToggleChip` e `FilterSummary` ("N de M · Limpar filtros").
+- `hooks/use-sort.ts` + `compareValues` — estado e comparação de ordenação (valores em falta ficam sempre no fim).
+
+Onde: Ranking (ranking e pesagens), Entrada/Saída (lista e modal de turnos), Equipa (tabela em vez de cartões) e Folha de Horas.
+
 ## Notas de comportamento (UX)
 
 - O `Layout` é montado uma vez em `App.tsx`; as páginas Entrada/Saída, Ranking e Equipa são carregadas a pedido (`React.lazy`) e pré-carregadas em segundo plano após o login.
