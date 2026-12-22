@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useScale } from "@/hooks/use-scale";
+import { SIMULATOR_SCALE_ID, setSimulatorEnabled } from "@/lib/scale-simulator";
 import { useQRScanner } from "@/hooks/use-qr-scanner";
 import { useBeep } from "@/hooks/use-beep";
 import {
@@ -52,7 +53,7 @@ const isValidGrams = (g: number) => Number.isInteger(g) && g >= MIN_GRAMS && g <
 export default function WeighingPage() {
   const {
     status: scaleStatus, reading, lastRaw, bytesReceived, lastByteAt,
-    isSupported: scaleSupported, connect: connectScale,
+    isSupported: scaleSupported, isSimulated: scaleSimulated, connect: connectScale,
   } = useScale();
   const queryClient = useQueryClient();
   const beep = useBeep();
@@ -385,7 +386,8 @@ export default function WeighingPage() {
 
     setIsProcessing(true);
     try {
-      const scaleId = weight.source === "scale" ? SCALE_ID : MANUAL_SCALE_ID;
+      const scaleId =
+        weight.source === "manual" ? MANUAL_SCALE_ID : scaleSimulated ? SIMULATOR_SCALE_ID : SCALE_ID;
       const rawLine =
         weight.source === "scale" ? (reading?.rawLine ?? "") : `${scaleId}:${weight.grams}g`;
 
@@ -644,7 +646,7 @@ export default function WeighingPage() {
                         className="mt-1 px-6 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-md shadow-primary/25 active:scale-[0.98] transition-all"
                         data-testid="button-connect-scale-inline"
                       >
-                        Ligar balança FFN Baxtran
+                        {scaleSimulated ? "Ligar balança simulada" : "Ligar balança FFN Baxtran"}
                       </button>
                     ) : (
                       <>
@@ -658,6 +660,15 @@ export default function WeighingPage() {
                           Usar modo Manual
                         </button>
                       </>
+                    )}
+                    {import.meta.env.DEV && !scaleSimulated && (
+                      <button
+                        onClick={() => setSimulatorEnabled(true)}
+                        className="text-sm font-semibold text-primary underline underline-offset-4"
+                        data-testid="button-enable-simulator"
+                      >
+                        Testar com balança simulada
+                      </button>
                     )}
                   </div>
                 )}
@@ -808,6 +819,7 @@ export default function WeighingPage() {
                 {todayRecords.map((record) => {
                   const wasEdited = !!record.editedAt;
                   const isManual = !!record.scaleId?.includes("MANUAL");
+                  const isSimulated = record.scaleId === SIMULATOR_SCALE_ID;
                   return (
                     <li
                       key={record.id}
@@ -836,7 +848,7 @@ export default function WeighingPage() {
                         <span className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-full ${
                           isManual ? "text-warning-foreground bg-warning/20" : "text-success bg-success/15"
                         }`}>
-                          {isManual ? "manual" : "balança"}
+                          {isManual ? "manual" : isSimulated ? "simulador" : "balança"}
                         </span>
                       )}
                       <span className="shrink-0 flex">
