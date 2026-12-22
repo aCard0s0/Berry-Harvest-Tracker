@@ -21,7 +21,8 @@ const labelClass = "block text-[11px] font-bold uppercase tracking-wide text-mut
  */
 export default function ScaleSimulatorPanel() {
   const sim = useSyncExternalStore(scaleSimulator.subscribe, scaleSimulator.getState);
-  const [open, setOpen] = useState(true);
+  // On narrower screens the open panel sits over the weighing card, so start collapsed there.
+  const [open, setOpen] = useState(() => window.innerWidth >= 1400);
   // Text being typed in the weight box; committed on Enter / blur.
   const [draft, setDraft] = useState<string | null>(null);
 

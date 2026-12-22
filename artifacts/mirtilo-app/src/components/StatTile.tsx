@@ -1,19 +1,40 @@
-/** Small labelled figure used in summary rows (ranking, timesheet). */
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+
+/** Small labelled figure used in summary rows (ranking, timesheet, attendance). */
 export function StatTile({
   label,
   value,
   highlight = false,
+  icon,
+  className,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   highlight?: boolean;
+  icon?: ReactNode;
+  className?: string;
 }) {
   return (
-    <div className={`rounded-xl p-3 border ${highlight ? "bg-primary/5 border-primary/30" : "bg-card border-border"}`}>
-      <p className={`text-[10px] font-bold uppercase tracking-wider mb-0.5 ${highlight ? "text-primary/80" : "text-muted-foreground"}`}>
-        {label}
+    <div
+      className={cn(
+        "surface-hover rounded-xl px-3 py-2 border",
+        highlight
+          ? "bg-gradient-to-br from-primary to-[#2a2399] border-transparent text-primary-foreground shadow-md shadow-primary/25"
+          : "bg-card border-border/70 shadow-[var(--elev-1)]",
+        className,
+      )}
+    >
+      <p
+        className={cn(
+          "flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider",
+          highlight ? "text-primary-foreground/80" : "text-muted-foreground",
+        )}
+      >
+        {icon && <span className="[&>svg]:w-3.5 [&>svg]:h-3.5">{icon}</span>}
+        <span className="truncate">{label}</span>
       </p>
-      <p className={`text-lg sm:text-xl font-display font-bold ${highlight ? "text-primary" : "text-foreground"}`}>{value}</p>
+      <p className="text-lg sm:text-xl leading-tight font-display font-bold tabular-nums">{value}</p>
     </div>
   );
 }

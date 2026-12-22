@@ -73,8 +73,8 @@ export function EditWorkerModal({ worker, onClose }: { worker: WorkerRow; onClos
   };
 
   return (
-    <Modal onClose={onClose} dismissOnBackdrop aria-labelledby="edit-worker-title" className="p-6">
-      <div className="flex items-center justify-between mb-6">
+    <Modal onClose={onClose} dismissOnBackdrop aria-labelledby="edit-worker-title" className="p-4 sm:p-5">
+      <div className="flex items-center justify-between mb-4">
         <h2 id="edit-worker-title" className="text-2xl font-display font-bold">Editar Trabalhador</h2>
         <button onClick={onClose} className="p-2 rounded-lg hover:bg-muted text-muted-foreground" aria-label="Fechar">
           <X className="w-5 h-5" />
@@ -95,7 +95,7 @@ export function EditWorkerModal({ worker, onClose }: { worker: WorkerRow; onClos
             required
             value={name}
             onChange={e => setName(e.target.value)}
-            className="mt-1 w-full bg-background border-2 border-border rounded-xl px-4 py-3 font-normal text-foreground focus:border-primary focus:outline-none"
+            className="mt-1 w-full bg-background border-2 border-border rounded-xl px-4 py-3 font-normal text-foreground focus:border-primary focus:outline-none focus:ring-4 focus:ring-primary/10 transition-[border-color,box-shadow]"
             data-testid="input-edit-worker-name"
           />
         </label>
@@ -133,7 +133,7 @@ export function EditWorkerModal({ worker, onClose }: { worker: WorkerRow; onClos
             type="button"
             onClick={handleDelete}
             disabled={deleteWorker.isPending}
-            className="px-4 py-3 bg-destructive/10 text-destructive font-bold rounded-xl hover:bg-destructive/20 disabled:opacity-50 flex items-center gap-2"
+            className="press px-4 py-3 bg-destructive/10 text-destructive font-bold rounded-xl hover:bg-destructive/20 disabled:opacity-50 flex items-center gap-2"
             data-testid="button-delete-worker"
             title="Apagar permanentemente"
           >
@@ -143,14 +143,14 @@ export function EditWorkerModal({ worker, onClose }: { worker: WorkerRow; onClos
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-3 bg-muted text-muted-foreground font-bold rounded-xl hover:bg-muted/80"
+            className="press flex-1 py-3 bg-muted text-muted-foreground font-bold rounded-xl hover:bg-muted/80"
           >
             Cancelar
           </button>
           <button
             type="submit"
             disabled={updateWorker.isPending || !dirty || !name.trim()}
-            className="flex-1 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/25 hover:shadow-primary/40 disabled:opacity-50"
+            className="press flex-1 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/25 hover:shadow-primary/40 disabled:opacity-50"
             data-testid="button-save-worker"
           >
             {updateWorker.isPending ? "A guardar…" : "Guardar"}

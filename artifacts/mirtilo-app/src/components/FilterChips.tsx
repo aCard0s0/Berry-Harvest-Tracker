@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 const chipBase =
-  "shrink-0 inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-sm font-bold border transition-colors whitespace-nowrap";
-const chipOn = "bg-primary text-primary-foreground border-primary";
+  "press shrink-0 inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-sm font-bold border whitespace-nowrap";
+const chipOn = "bg-primary text-primary-foreground border-primary shadow-sm shadow-primary/30";
 const chipOff = "bg-card text-muted-foreground border-border hover:bg-muted/60 hover:text-foreground";
 
 /** Single-choice filter rendered as a compact row of chips, with optional counts. */
@@ -39,7 +39,14 @@ export function FilterChips<T extends string>({
           >
             {o.label}
             {o.count !== undefined && (
-              <span className={cn("text-xs font-semibold tabular-nums", on ? "opacity-80" : "opacity-60")}>{o.count}</span>
+              <span
+                className={cn(
+                  "min-w-5 h-5 px-1.5 inline-flex items-center justify-center rounded-full text-[11px] font-bold tabular-nums",
+                  on ? "bg-white/20" : "bg-muted text-muted-foreground",
+                )}
+              >
+                {o.count}
+              </span>
             )}
           </button>
         );
@@ -76,7 +83,7 @@ export function ToggleChip({
 /** Thin bar that holds a page's search box and filter chips. */
 export function FilterBar({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn("bg-card border border-border rounded-xl p-2 flex flex-wrap items-center gap-2", className)}>
+    <div className={cn("surface !rounded-xl p-1.5 flex flex-wrap items-center gap-1.5", className)}>
       {children}
     </div>
   );
@@ -100,7 +107,7 @@ export function FilterSummary({
 }) {
   const filtered = shown !== total;
   return (
-    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground" aria-live="polite">
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-xs text-muted-foreground" aria-live="polite">
       <span>
         <strong className="text-foreground tabular-nums">{shown}</strong>
         {filtered && <> de <span className="tabular-nums">{total}</span></>} {shown === 1 && !filtered ? noun[0] : noun[1]}

@@ -53,7 +53,7 @@ export function ChecklistModal() {
       className="max-w-lg overflow-hidden flex flex-col max-h-[90vh]"
       overlayClassName="sm:p-6"
     >
-      <div className="bg-primary p-6 text-primary-foreground text-center relative overflow-hidden">
+      <div className="bg-gradient-to-br from-[#5b55f5] to-[#2a2399] px-5 py-4 text-primary-foreground text-center relative overflow-hidden">
         <ShieldCheck className="w-24 h-24 opacity-15 absolute -right-4 -top-4" aria-hidden />
         <h2 id="checklist-title" className="text-2xl font-display font-bold relative z-10">
           Verificação Diária
@@ -61,9 +61,16 @@ export function ChecklistModal() {
         <p className="text-primary-foreground/80 mt-1 relative z-10">
           Obrigatório antes de iniciar a colheita
         </p>
+        {/* Progress: fills as items are confirmed. */}
+        <div className="relative z-10 mt-3 h-1.5 rounded-full bg-white/20 overflow-hidden" aria-hidden>
+          <div
+            className="h-full rounded-full bg-white transition-[width] duration-500 ease-out"
+            style={{ width: `${((ALL_TASK_IDS.length - remaining) / ALL_TASK_IDS.length) * 100}%` }}
+          />
+        </div>
       </div>
 
-      <div className="p-6 overflow-y-auto flex-1 space-y-6">
+      <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 stagger">
         {!allChecked && (
           <div className="bg-warning/10 border border-warning/20 rounded-xl p-4 flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
@@ -75,7 +82,7 @@ export function ChecklistModal() {
 
         {SECTIONS.map(section => (
           <div key={section.title}>
-            <h3 className="text-xs font-bold tracking-wider text-muted-foreground uppercase mb-3">
+            <h3 className="text-xs font-bold tracking-wider text-muted-foreground uppercase mb-2">
               {section.title}
             </h3>
             <div className="space-y-2">
@@ -88,7 +95,7 @@ export function ChecklistModal() {
                     role="checkbox"
                     aria-checked={on}
                     onClick={() => toggle(task.id)}
-                    className={`w-full flex items-center gap-4 p-4 rounded-xl border-2 transition-all duration-200 text-left ${
+                    className={`press w-full flex items-center gap-3 p-3 rounded-xl border-2 transition-colors duration-200 text-left ${
                       on ? "bg-success/5 border-success/30" : "bg-background border-border hover:border-primary/30"
                     }`}
                   >
@@ -97,7 +104,7 @@ export function ChecklistModal() {
                         on ? "bg-success border-success text-success-foreground" : "border-muted-foreground/30 bg-background"
                       }`}
                     >
-                      {on && <Check className="w-4 h-4" />}
+                      {on && <Check className="anim-pop w-4 h-4" strokeWidth={3} />}
                     </span>
                     <span className="text-sm font-medium text-foreground">{task.label}</span>
                   </button>
@@ -108,13 +115,13 @@ export function ChecklistModal() {
         ))}
       </div>
 
-      <div className="p-6 bg-muted/30 border-t border-border mt-auto">
+      <div className="p-3 sm:p-4 bg-muted/30 border-t border-border mt-auto">
         <button
           onClick={handleComplete}
           disabled={!allChecked}
-          className={`w-full py-4 rounded-xl font-bold text-lg transition-all duration-300 shadow-lg ${
+          className={`press w-full h-14 rounded-xl font-bold text-lg shadow-lg ${
             allChecked
-              ? "bg-primary text-primary-foreground shadow-primary/25 hover:shadow-primary/40 active:scale-[0.98]"
+              ? "bg-primary text-primary-foreground shadow-primary/25 hover:shadow-primary/40"
               : "bg-muted text-muted-foreground cursor-not-allowed shadow-none"
           }`}
         >
