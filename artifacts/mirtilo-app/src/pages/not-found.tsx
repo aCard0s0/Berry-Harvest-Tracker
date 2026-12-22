@@ -3,7 +3,7 @@ import { LogoMark } from "@/components/Logo";
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-background p-4">
+    <div className="w-full flex items-center justify-center p-4 py-16">
       <div className="bg-card border border-border rounded-3xl shadow-xl w-full max-w-sm p-8 text-center">
         <LogoMark className="w-16 h-16 mx-auto opacity-40 grayscale" />
         <p className="mt-4 text-sm font-bold uppercase tracking-widest text-muted-foreground">Erro 404</p>

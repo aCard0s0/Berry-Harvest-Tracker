@@ -1,7 +1,9 @@
-import { ReactNode } from "react";
+import { ReactNode, useEffect } from "react";
 import { Link, useLocation } from "wouter";
-import { Scale, Trophy, Users, Clock, LogOut } from "lucide-react";
+import { Scale, Trophy, Users, Clock, LogOut, WifiOff } from "lucide-react";
 import { useScale } from "@/hooks/use-scale";
+import { useOnline } from "@/hooks/use-online";
+import { useToast } from "@/hooks/use-toast";
 import { useSession, ROLE_LABELS } from "@/lib/session";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { LogoMark, Wordmark } from "@/components/Logo";
@@ -18,6 +20,14 @@ export function Layout({ children }: { children: ReactNode }) {
   const { status, error, connect, disconnect } = useScale();
   const { role, logout } = useSession();
   const confirm = useConfirm();
+  const online = useOnline();
+  const { toast } = useToast();
+
+  // Connection failures used to be silent unless the scale was already
+  // connected (e.g. "browser not supported"). Always tell the operator.
+  useEffect(() => {
+    if (error) toast({ title: "Balança", description: error, variant: "destructive" });
+  }, [error, toast]);
 
   const isConnected = status === "CONNECTED";
   const isConnecting = status === "CONNECTING";
@@ -91,6 +101,16 @@ export function Layout({ children }: { children: ReactNode }) {
             </button>
           </div>
         </div>
+        {!online && (
+          <div
+            role="alert"
+            className="flex items-center justify-center gap-2 bg-warning text-warning-foreground text-sm font-bold px-4 py-1.5"
+            data-testid="banner-offline"
+          >
+            <WifiOff className="w-4 h-4 shrink-0" />
+            Sem ligação à internet — os registos não serão guardados até voltar.
+          </div>
+        )}
       </header>
 
       <main className="flex-1 pb-24 relative">{children}</main>

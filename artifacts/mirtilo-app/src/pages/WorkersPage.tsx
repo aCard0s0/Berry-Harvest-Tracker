@@ -7,7 +7,6 @@ import {
   getListAttendanceQueryKey,
 } from "@workspace/api-client-react";
 import { Users, Plus, QrCode, Barcode, Search, UserCheck, Clock, Pencil, Power, PowerOff } from "lucide-react";
-import { Layout } from "@/components/Layout";
 import { Spinner } from "@/components/Spinner";
 import { useConfirm } from "@/components/ConfirmProvider";
 import { AddWorkerModal } from "@/components/workers/AddWorkerModal";
@@ -34,11 +33,17 @@ export default function WorkersPage() {
   const { data: workers = [], isLoading } = useListWorkers();
   const filteredWorkers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return workers.filter(w => {
-      if (!showInactive && !w.active) return false;
-      return !q || w.name.toLowerCase().includes(q) || w.id.toLowerCase().includes(q);
-    });
+    return workers
+      .filter(w => {
+        if (!showInactive && !w.active) return false;
+        return !q || w.name.toLowerCase().includes(q) || w.id.toLowerCase().includes(q);
+      })
+      // Active workers first, then by ID in natural order (W2 before W10).
+      .sort((a, b) =>
+        Number(b.active) - Number(a.active) || a.id.localeCompare(b.id, "pt", { numeric: true }),
+      );
   }, [workers, search, showInactive]);
+  const workerIds = useMemo(() => workers.map(w => w.id), [workers]);
   const activeCount = useMemo(() => workers.filter(w => w.active).length, [workers]);
 
   const toggleActive = async (w: { id: string; name: string; active: boolean }) => {
@@ -71,7 +76,7 @@ export default function WorkersPage() {
   };
 
   return (
-    <Layout>
+    <>
       <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-6">
 
         {/* Header */}
@@ -219,7 +224,13 @@ export default function WorkersPage() {
 
       </div>
 
-      {isAddOpen && <AddWorkerModal onClose={() => setIsAddOpen(false)} />}
+      {isAddOpen && (
+        <AddWorkerModal
+          existingIds={workerIds}
+          onClose={() => setIsAddOpen(false)}
+          onCreated={setSelectedQR}
+        />
+      )}
       {selectedQR && <QRModal data={selectedQR} onClose={() => setSelectedQR(null)} />}
       {selectedBarcode && <BarcodeModal data={selectedBarcode} onClose={() => setSelectedBarcode(null)} />}
       {selectedTimesheet && (
@@ -234,6 +245,6 @@ export default function WorkersPage() {
           onClose={() => setSelectedEdit(null)}
         />
       )}
-    </Layout>
+    </>
   );
 }

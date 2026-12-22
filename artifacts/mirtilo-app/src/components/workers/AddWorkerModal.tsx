@@ -1,24 +1,60 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCreateWorker, getListWorkersQueryKey } from "@workspace/api-client-react";
 import { Modal } from "@/components/Modal";
 import { useToast } from "@/hooks/use-toast";
 
-export function AddWorkerModal({ onClose }: { onClose: () => void }) {
-  const [id, setId] = useState("");
+/**
+ * Next free ID following the team's existing pattern (e.g. W001…W014 → W015).
+ * Uses the most common letter prefix and keeps the zero padding.
+ */
+export function suggestNextId(existingIds: string[]): string {
+  const byPrefix = new Map<string, { max: number; width: number; count: number }>();
+  for (const id of existingIds) {
+    const m = /^([A-Z]*)(\d+)$/.exec(id.toUpperCase());
+    if (!m) continue;
+    const entry = byPrefix.get(m[1]) ?? { max: 0, width: m[2].length, count: 0 };
+    entry.max = Math.max(entry.max, parseInt(m[2], 10));
+    entry.width = Math.max(entry.width, m[2].length);
+    entry.count += 1;
+    byPrefix.set(m[1], entry);
+  }
+  const best = [...byPrefix.entries()].sort((a, b) => b[1].count - a[1].count)[0];
+  if (!best) return "W001";
+  const [prefix, { max, width }] = best;
+  return `${prefix}${String(max + 1).padStart(width, "0")}`;
+}
+
+export function AddWorkerModal({
+  existingIds,
+  onClose,
+  onCreated,
+}: {
+  existingIds: string[];
+  onClose: () => void;
+  /** Called after a successful create, e.g. to open the new worker's badge. */
+  onCreated?: (worker: { id: string; name: string }) => void;
+}) {
+  const [id, setId] = useState(() => suggestNextId(existingIds));
   const [name, setName] = useState("");
+  const taken = useMemo(() => new Set(existingIds.map(v => v.toUpperCase())), [existingIds]);
+  const normalizedId = id.trim().toUpperCase();
+  const idTaken = taken.has(normalizedId);
   const createWorker = useCreateWorker();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const workerId = id.trim().toUpperCase();
+    const workerId = normalizedId;
+    const workerName = name.trim();
+    if (!workerId || !workerName || idTaken) return;
     try {
-      await createWorker.mutateAsync({ data: { id: workerId, name: name.trim() } });
+      await createWorker.mutateAsync({ data: { id: workerId, name: workerName } });
       await queryClient.invalidateQueries({ queryKey: getListWorkersQueryKey() });
-      toast({ title: "Trabalhador criado", description: `${name.trim()} (${workerId})` });
+      toast({ title: "Trabalhador criado", description: `${workerName} (${workerId})` });
       onClose();
+      onCreated?.({ id: workerId, name: workerName });
     } catch {
       toast({
         title: "Erro ao criar",
@@ -36,19 +72,27 @@ export function AddWorkerModal({ onClose }: { onClose: () => void }) {
           ID (Identificador Único)
           <input
             required
-            autoFocus
             value={id}
             onChange={e => setId(e.target.value)}
             placeholder="ex: W001"
             autoComplete="off"
-            className="mt-1 w-full bg-background border-2 border-border rounded-xl px-4 py-3 font-mono font-normal text-foreground uppercase focus:border-primary focus:outline-none"
+            aria-invalid={idTaken}
+            className={`mt-1 w-full bg-background border-2 rounded-xl px-4 py-3 font-mono font-normal text-foreground uppercase focus:outline-none ${
+              idTaken ? "border-destructive" : "border-border focus:border-primary"
+            }`}
             data-testid="input-new-worker-id"
           />
+          <span className={`mt-1 block text-xs font-medium ${idTaken ? "text-destructive" : "text-muted-foreground"}`}>
+            {idTaken
+              ? `O ID ${normalizedId} já está em uso.`
+              : "Sugestão automática: o próximo ID livre. É o código do cartão QR."}
+          </span>
         </label>
         <label className="block text-sm font-bold text-muted-foreground">
           Nome Completo
           <input
             required
+            autoFocus
             value={name}
             onChange={e => setName(e.target.value)}
             placeholder="Nome do trabalhador"
@@ -63,10 +107,10 @@ export function AddWorkerModal({ onClose }: { onClose: () => void }) {
           </button>
           <button
             type="submit"
-            disabled={createWorker.isPending}
+            disabled={createWorker.isPending || idTaken || !normalizedId || !name.trim()}
             className="flex-1 py-3 bg-primary text-primary-foreground font-bold rounded-xl shadow-lg shadow-primary/25 hover:shadow-primary/40 disabled:opacity-50"
           >
-            {createWorker.isPending ? "A guardar…" : "Guardar"}
+            {createWorker.isPending ? "A guardar…" : "Guardar e ver cartão"}
           </button>
         </div>
       </form>

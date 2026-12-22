@@ -152,9 +152,25 @@
   .pb-safe {
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+  /* Horizontally scrollable chip rows without a visible scrollbar */
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
   .pt-safe {
     padding-top: env(safe-area-inset-top, 0px);
   }
+}
+
+/* Sweep line over the camera viewfinder while scanning for a QR code. */
+@keyframes scan-line {
+  0%, 100% { top: 8%; }
+  50% { top: 92%; }
+}
+.scan-line {
+  animation: scan-line 2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

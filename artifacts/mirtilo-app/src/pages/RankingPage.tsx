@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
-import { Layout } from "@/components/Layout";
 import { useListWeighRecords, useUpdateWeighRecord, useDeleteWeighRecord, type UpdateWeighRecordBody } from "@workspace/api-client-react";
 import { Trophy, Download, Calendar as CalendarIcon, Medal, Filter, ListOrdered, Clock, AlertTriangle, Pencil, Trash2, Camera, FileText, Eye, EyeOff, X } from "lucide-react";
-import { format } from "date-fns";
+import { format, isValid, parseISO } from "date-fns";
+import { keepPreviousData } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { Modal } from "@/components/Modal";
@@ -13,7 +13,7 @@ import { buildRankingElement } from "@/components/ranking/ranking-export";
 import { apiUrl, useRangeReport, type DayPeriod } from "@/lib/api";
 import { APP_NAME, APP_FOOTER } from "@/lib/brand";
 import { downloadDataUrl, renderToPng, savePngAsPdf } from "@/lib/export-image";
-import { fmtDate, fmtHours, todayISO } from "@/lib/format";
+import { daysAgoISO, fmtDate, fmtHours, todayISO } from "@/lib/format";
 
 type SortKey = "kg" | "kgPorHora" | "caixas" | "horas";
 type Tab = "ranking" | "weighings";
@@ -22,6 +22,29 @@ type Tab = "ranking" | "weighings";
 const TEAM_HOURLY_COST_EUR = 7.5;
 const MIN_GRAMS = 50;
 const MAX_GRAMS = 10000;
+
+/** Quick date ranges, as "days ago" for the start and end of the range. */
+const QUICK_RANGES = [
+  { label: "Hoje", from: 0, to: 0 },
+  { label: "Ontem", from: 1, to: 1 },
+  { label: "7 dias", from: 6, to: 0 },
+  { label: "30 dias", from: 29, to: 0 },
+];
+
+const PERIODS: { key: DayPeriod; label: string }[] = [
+  { key: "all", label: "Dia todo" },
+  { key: "morning", label: "Manhã (00–13h)" },
+  { key: "afternoon", label: "Tarde (14–23h)" },
+];
+
+const dateInputClass =
+  "w-full bg-background border border-border rounded-xl pl-10 pr-3 py-2.5 font-medium text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20";
+
+const isDateISO = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && isValid(parseISO(v));
+
+/** Sort descending with missing values (no hours recorded) always last. */
+const byDescNullsLast = (a: number | null, b: number | null) =>
+  a === null ? (b === null ? 0 : 1) : b === null ? -1 : b - a;
 
 export default function RankingPage() {
   const { toast } = useToast();
@@ -44,8 +67,22 @@ export default function RankingPage() {
   const deleteRecord = useDeleteWeighRecord();
 
   const [period, setPeriod] = useState<DayPeriod>("all");
-  const { data: report, isLoading, isError: reportError } = useRangeReport(dateFrom, dateTo, period);
-  const { data: allRecords = [], isLoading: recordsLoading } = useListWeighRecords({ date: dateFrom }, { query: { keepPreviousData: true } as any });
+  const { data: report, isLoading, isFetching, isError: reportError } = useRangeReport(dateFrom, dateTo, period);
+  const isSingleDay = dateFrom === dateTo;
+
+  // Keep the range valid: clearing a date input or picking "from" after "to"
+  // used to send an empty or inverted range to the API.
+  const changeFrom = (v: string) => {
+    if (!isDateISO(v)) return;
+    setDateFrom(v);
+    if (v > dateTo) setDateTo(v);
+  };
+  const changeTo = (v: string) => {
+    if (!isDateISO(v)) return;
+    setDateTo(v);
+    if (v < dateFrom) setDateFrom(v);
+  };
+  const { data: allRecords = [], isLoading: recordsLoading } = useListWeighRecords({ date: dateFrom }, { query: { placeholderData: keepPreviousData } as any });
 
   const hourRangeInverted = useMemo(() => {
     const [fh, fm] = hourFrom.split(":").map(Number);
@@ -77,7 +114,9 @@ export default function RankingPage() {
     const filtered = onlyWithHours ? report.workers.filter(w => w.hoursWorked !== null && w.hoursWorked > 0) : report.workers;
     return [...filtered].sort((a, b) => {
       switch (sortKey) {
-        case "kgPorHora": return ((b.kgPorHora ?? b.totalKg) ?? -1) - ((a.kgPorHora ?? a.totalKg) ?? -1);
+        // Workers without recorded hours have no kg/h: list them last instead
+        // of ranking their total kg against other people's kg/h.
+        case "kgPorHora": return byDescNullsLast(a.kgPorHora, b.kgPorHora) || b.totalKg - a.totalKg;
         case "caixas": return b.totalCaixas - a.totalCaixas;
         case "horas": return (b.hoursWorked ?? -1) - (a.hoursWorked ?? -1);
         default: return b.totalKg - a.totalKg;
@@ -160,7 +199,7 @@ export default function RankingPage() {
   };
 
   return (
-    <Layout>
+    <>
       {editingRecord && (
         <Modal onClose={() => setEditingRecord(null)} aria-labelledby="edit-weighing-title" className="max-w-sm p-6 space-y-4">
             <h2 id="edit-weighing-title" className="text-lg font-bold">Editar Pesagem</h2>
@@ -183,47 +222,92 @@ export default function RankingPage() {
         </Modal>
       )}
       <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card p-6 rounded-2xl border border-border shadow-sm">
-          <div className="flex items-center gap-3">
-            <div className="p-3 bg-primary/10 text-primary rounded-xl"><Trophy className="w-6 h-6" /></div>
-            <div><h1 className="text-2xl font-display font-bold">Ranking Diário</h1><p className="text-muted-foreground text-sm">Produtividade da colheita</p></div>
+        <div className="bg-card p-4 sm:p-6 rounded-2xl border border-border shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-3 bg-primary/10 text-primary rounded-xl shrink-0"><Trophy className="w-6 h-6" /></div>
+              <div className="min-w-0">
+                <h1 className="text-2xl font-display font-bold">Ranking</h1>
+                <p className="text-muted-foreground text-sm truncate">
+                  {isSingleDay ? fmtDate(dateFrom) : `${fmtDate(dateFrom)} — ${fmtDate(dateTo)}`}
+                  {isFetching && !isLoading && <span className="ml-2 text-primary">a actualizar…</span>}
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <button
+                onClick={handleExport}
+                title={isSingleDay ? "Exportar pesagens em CSV" : `O CSV exporta apenas ${fmtDate(dateFrom)}`}
+                className="flex items-center justify-center gap-2 bg-secondary text-secondary-foreground px-4 py-2.5 rounded-xl font-bold hover:bg-secondary/80 transition-colors"
+              >
+                <Download className="w-4 h-4" /><span className="hidden sm:inline">CSV</span>
+              </button>
+              <button onClick={() => setShowExportModal(true)} disabled={isLoading || !sortedWorkers.length} className="flex items-center justify-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-xl font-bold hover:bg-primary/90 transition-colors shadow-md disabled:opacity-50 disabled:cursor-not-allowed">
+                <Camera className="w-4 h-4" /><span className="hidden sm:inline">Partilhar</span>
+              </button>
+            </div>
           </div>
-          <div className="flex gap-2 w-full sm:w-auto flex-wrap">
-            <div className="relative">
-              <div className="absolute inset-y-0 left-3 flex items-center pointer-events-none"><CalendarIcon className="w-4 h-4 text-muted-foreground" /></div>
-              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="bg-background border border-border rounded-xl pl-10 pr-4 py-2 font-medium text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" />
+
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block flex-1 min-w-[9.5rem]">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1 block">De</span>
+              <span className="relative block">
+                <CalendarIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                <input type="date" value={dateFrom} max={todayISO()} onChange={(e) => changeFrom(e.target.value)} className={dateInputClass} />
+              </span>
+            </label>
+            <label className="block flex-1 min-w-[9.5rem]">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1 block">Até</span>
+              <span className="relative block">
+                <CalendarIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                <input type="date" value={dateTo} min={dateFrom} max={todayISO()} onChange={(e) => changeTo(e.target.value)} className={dateInputClass} />
+              </span>
+            </label>
+            <div className="flex gap-2 flex-wrap">
+              {QUICK_RANGES.map(r => {
+                const active = dateFrom === daysAgoISO(r.from) && dateTo === daysAgoISO(r.to);
+                return (
+                  <button
+                    key={r.label}
+                    onClick={() => { setDateFrom(daysAgoISO(r.from)); setDateTo(daysAgoISO(r.to)); }}
+                    aria-pressed={active}
+                    className={`px-3 py-2.5 text-sm font-bold rounded-xl transition-colors ${active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}
+                  >
+                    {r.label}
+                  </button>
+                );
+              })}
             </div>
-            <div className="relative">
-              <div className="absolute inset-y-0 left-3 flex items-center pointer-events-none"><CalendarIcon className="w-4 h-4 text-muted-foreground" /></div>
-              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="bg-background border border-border rounded-xl pl-10 pr-4 py-2 font-medium text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" />
-            </div>
-            <button onClick={handleExport} className="flex items-center justify-center gap-2 bg-secondary text-secondary-foreground px-4 py-2 rounded-xl font-bold hover:bg-secondary/80 transition-colors">
-              <Download className="w-4 h-4" /><span className="hidden sm:inline">CSV</span>
-            </button>
-            <button onClick={() => setShowExportModal(true)} disabled={isLoading || !sortedWorkers.length} className="flex items-center justify-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-xl font-bold hover:bg-primary/90 transition-colors shadow-md disabled:opacity-50 disabled:cursor-not-allowed">
-              <Camera className="w-4 h-4" /><span className="hidden sm:inline">Partilhar</span>
-            </button>
           </div>
-            <div className="flex gap-2 flex-wrap mt-1">
-              <button onClick={() => { const t = format(new Date(), "yyyy-MM-dd"); setDateFrom(t); setDateTo(t); }} className="px-3 py-1 text-xs font-bold bg-primary/10 text-primary rounded-lg hover:bg-primary/20">Hoje</button>
-              <button onClick={() => { const t = format(new Date(Date.now() - 86400000), "yyyy-MM-dd"); setDateFrom(t); setDateTo(t); }} className="px-3 py-1 text-xs font-bold bg-muted text-muted-foreground rounded-lg hover:bg-muted/70">Ontem</button>
-              <button onClick={() => { setDateFrom(format(new Date(Date.now() - 6*86400000), "yyyy-MM-dd")); setDateTo(format(new Date(), "yyyy-MM-dd")); }} className="px-3 py-1 text-xs font-bold bg-muted text-muted-foreground rounded-lg hover:bg-muted/70">7 dias</button>
-              <button onClick={() => { setDateFrom(format(new Date(Date.now() - 29*86400000), "yyyy-MM-dd")); setDateTo(format(new Date(), "yyyy-MM-dd")); }} className="px-3 py-1 text-xs font-bold bg-muted text-muted-foreground rounded-lg hover:bg-muted/70">30 dias</button>
-            </div>
-            <div className="flex gap-2 flex-wrap mt-1">
-              <span className="text-xs font-bold text-muted-foreground self-center">Período:</span>
-              <button onClick={() => setPeriod("all")} className={"px-3 py-1 text-xs font-bold rounded-lg " + (period === "all" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70")}>Dia todo</button>
-              <button onClick={() => setPeriod("morning")} className={"px-3 py-1 text-xs font-bold rounded-lg " + (period === "morning" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70")}>Manhã (00-13h)</button>
-              <button onClick={() => setPeriod("afternoon")} className={"px-3 py-1 text-xs font-bold rounded-lg " + (period === "afternoon" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70")}>Tarde (14-23h)</button>
-            </div>
+
+          <div className="flex gap-2 flex-wrap items-center">
+            <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Período</span>
+            {PERIODS.map(pd => (
+              <button
+                key={pd.key}
+                onClick={() => setPeriod(pd.key)}
+                aria-pressed={period === pd.key}
+                className={`px-3 py-2 text-sm font-bold rounded-xl transition-colors ${period === pd.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}
+              >
+                {pd.label}
+              </button>
+            ))}
+          </div>
+          {period !== "all" && (
+            <p className="text-xs text-muted-foreground">
+              Com um período seleccionado, kg e caixas contam só esse período, mas as horas (e por isso kg/h) são do dia inteiro.
+            </p>
+          )}
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 sm:gap-4">
           <StatCard label="Total Colhido" value={`${(report?.totalKg ?? 0).toFixed(1) || 0} kg`} />
           <StatCard label="Total Caixas" value={report?.totalRecords.toString() || "0"} />
           <StatCard label="Trabalhadores" value={report?.workers.length.toString() || "0"} />
           <StatCard label="Custo equipa" value={`${(teamHours * TEAM_HOURLY_COST_EUR).toFixed(2)} €`} />
-          <StatCard label="Kg / hora (equipa)" value={teamKgPorHora !== null ? `${(teamKgPorHora ?? 0).toFixed(2)} kg/h` : "—"} highlight />
+          <div className="col-span-2 md:col-span-1">
+            <StatCard label="Kg / hora (equipa)" value={teamKgPorHora !== null ? `${(teamKgPorHora ?? 0).toFixed(2)} kg/h` : "—"} highlight />
+          </div>
         </div>
 
         <div className="bg-card border border-border rounded-2xl p-1 flex gap-1">
@@ -231,7 +315,7 @@ export default function RankingPage() {
             <Trophy className="w-4 h-4" /> Ranking por trabalhador
           </button>
           <button onClick={() => setTab("weighings")} className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-bold text-sm transition-colors ${tab === "weighings" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:bg-muted/50"}`}>
-            <ListOrdered className="w-4 h-4" /> Pesagens do dia
+            <ListOrdered className="w-4 h-4" /> {isSingleDay ? "Pesagens do dia" : `Pesagens de ${fmtDate(dateFrom)}`}
           </button>
 
         </div>
@@ -245,6 +329,14 @@ export default function RankingPage() {
                   <button key={k} onClick={() => setSortKey(k)} className={`px-3 py-1.5 rounded-lg text-sm font-bold transition-colors ${sortKey === k ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}>{label}</button>
                 ))}
               </div>
+              <button
+                onClick={() => setOnlyWithHours(v => !v)}
+                aria-pressed={onlyWithHours}
+                className={`md:ml-auto self-start px-3 py-1.5 rounded-lg text-sm font-bold border transition-colors ${onlyWithHours ? "bg-success/10 border-success/30 text-success" : "bg-card border-border text-muted-foreground hover:bg-muted/50"}`}
+                data-testid="toggle-only-with-hours"
+              >
+                <Clock className="w-4 h-4 inline -mt-0.5 mr-1" />Só com horas registadas
+              </button>
             </div>
             <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
               {isLoading ? <div className="p-12 flex justify-center"><Spinner /></div>
@@ -413,7 +505,7 @@ export default function RankingPage() {
                 <div className="text-center mb-6">
                   <h3 className="text-2xl font-black text-primary mb-1">{APP_NAME}</h3>
                   <p className="text-sm text-muted-foreground">Ranking de Produtividade</p>
-                  <p className="text-xs text-muted-foreground mt-1">{dateFrom === dateTo ? format(new Date(dateFrom), "dd/MM/yyyy") : `${format(new Date(dateFrom), "dd/MM/yyyy")} — ${format(new Date(dateTo), "dd/MM/yyyy")}`}</p>
+                  <p className="text-xs text-muted-foreground mt-1">{dateFrom === dateTo ? fmtDate(dateFrom) : `${fmtDate(dateFrom)} — ${fmtDate(dateTo)}`}</p>
                   {period !== "all" && (
                     <p className="text-xs text-primary font-bold mt-1">{period === "morning" ? "Manhã (00-13h)" : "Tarde (14-23h)"}</p>
                   )}
@@ -505,7 +597,7 @@ export default function RankingPage() {
             </div>
         </Modal>
       )}
-    </Layout>
+    </>
   );
 }
 

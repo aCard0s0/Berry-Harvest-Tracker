@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { Layout } from "@/components/Layout";
 import {
   useListAttendance,
   useListWorkers,
@@ -10,7 +9,7 @@ import {
 } from "@workspace/api-client-react";
 import {
   LogIn, LogOut, Users, Clock, CheckCircle2, Circle, Hourglass, RefreshCw, CheckSquare, Square,
-  Plus, Pencil, Trash2, X, Calendar as CalendarIcon, CalendarClock,
+  Plus, Pencil, Trash2, X, Calendar as CalendarIcon, CalendarClock, Search,
 } from "lucide-react";
 import { format } from "date-fns";
 import { pt } from "date-fns/locale";
@@ -23,6 +22,14 @@ import { ShiftEditorModal, type ShiftDraft } from "@/components/ShiftEditorModal
 import { toggleInSet } from "@/components/QualityChips";
 import { bulkUpdateShifts, errorMessage } from "@/lib/api";
 import { fmtHours, fmtTime, localDateTimeToISO, todayISO } from "@/lib/format";
+import { Link } from "wouter";
+import { Spinner } from "@/components/Spinner";
+
+type StatusFilter = "all" | "pending" | "in" | "done";
+
+type EntryLike = { checkInAt: string | null; checkOutAt: string | null };
+const entryStatus = (e: EntryLike): Exclude<StatusFilter, "all"> =>
+  !e.checkInAt ? "pending" : e.checkOutAt ? "done" : "in";
 
 const fmtShiftHours = (h: number | null) => fmtHours(h, "long");
 
@@ -43,7 +50,10 @@ export default function AttendancePage() {
   const [bulkEditBusy, setBulkEditBusy] = useState(false);
   const [selectedShiftIds, setSelectedShiftIds] = useState<Set<number>>(new Set());
 
-  const { data: entries = [], refetch, isFetching } = useListAttendance(undefined, {
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [search, setSearch] = useState("");
+
+  const { data: entries = [], refetch, isFetching, isLoading, isError } = useListAttendance(undefined, {
     query: { refetchInterval: 30_000 } as any,
   });
 
@@ -60,21 +70,51 @@ export default function AttendancePage() {
 
   const stats = useMemo(() => {
     const total = entries.length;
-    const checkedIn = entries.filter(e => e.checkInAt && !e.checkOutAt).length;
-    const done = entries.filter(e => e.checkInAt && e.checkOutAt).length;
+    const checkedIn = entries.filter(e => entryStatus(e) === "in").length;
+    const done = entries.filter(e => entryStatus(e) === "done").length;
+    const pending = total - checkedIn - done;
     const totalHours = entries.reduce((acc, e) => acc + (e.hoursWorked ?? 0), 0);
-    return { total, checkedIn, done, totalHours };
+    return { total, checkedIn, done, pending, totalHours };
   }, [entries]);
+
+  // What the operator sees after the status chips and the search box.
+  // "Seleccionar todos" and the counter act on this list, not on everyone.
+  const visibleEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return entries
+      .filter(e => statusFilter === "all" || entryStatus(e) === statusFilter)
+      .filter(e => !q || e.workerName.toLowerCase().includes(q) || e.workerId.toLowerCase().includes(q))
+      .sort((a, b) => a.workerName.localeCompare(b.workerName, "pt"));
+  }, [entries, statusFilter, search]);
 
   const today = format(new Date(), "EEEE, d 'de' MMMM yyyy", { locale: pt });
 
   const toggle = (workerId: string) => setSelected(prev => toggleInSet(prev, workerId));
 
-  const allSelected = entries.length > 0 && selected.size === entries.length;
+  const allSelected = visibleEntries.length > 0 && visibleEntries.every(e => selected.has(e.workerId));
   const toggleAll = () => {
-    if (allSelected) setSelected(new Set());
-    else setSelected(new Set(entries.map(e => e.workerId)));
+    setSelected(prev => {
+      const next = new Set(prev);
+      for (const e of visibleEntries) {
+        if (allSelected) next.delete(e.workerId);
+        else next.add(e.workerId);
+      }
+      return next;
+    });
   };
+
+  const changeFilter = (next: StatusFilter) => {
+    setStatusFilter(next);
+    // A selection made under another filter would be acted on unseen.
+    setSelected(new Set());
+  };
+
+  const FILTERS: { key: StatusFilter; label: string; count: number }[] = [
+    { key: "all", label: "Todos", count: stats.total },
+    { key: "pending", label: "Por entrar", count: stats.pending },
+    { key: "in", label: "No terreno", count: stats.checkedIn },
+    { key: "done", label: "Já saíram", count: stats.done },
+  ];
 
   const doCheckInSelected = async () => {
     if (selected.size === 0) return;
@@ -204,7 +244,7 @@ export default function AttendancePage() {
   };
 
   return (
-    <Layout>
+    <>
       <div className="p-4 sm:p-6 max-w-3xl mx-auto space-y-6 pb-32">
         {/* Header */}
         <div className="bg-card rounded-2xl shadow-sm border border-border p-6">
@@ -235,28 +275,54 @@ export default function AttendancePage() {
             </div>
           </div>
 
-          {/* Stats */}
-          <div className="grid grid-cols-3 gap-3">
-            <div className="bg-success/10 border border-success/20 rounded-xl p-3">
-              <p className="text-xs text-success/80 font-bold uppercase">No terreno</p>
-              <p className="text-2xl font-display font-black text-success">{stats.checkedIn}</p>
-            </div>
-            <div className="bg-muted/50 border border-border rounded-xl p-3">
-              <p className="text-xs text-muted-foreground font-bold uppercase">Já saíram</p>
-              <p className="text-2xl font-display font-black text-foreground">{stats.done}</p>
-            </div>
-            <div className="bg-primary/10 border border-primary/20 rounded-xl p-3">
-              <p className="text-xs text-primary/80 font-bold uppercase">Total horas</p>
-              <p className="text-2xl font-display font-black text-primary">{stats.totalHours.toFixed(1)}h</p>
-            </div>
+          <p className="text-sm text-muted-foreground">
+            <strong className="text-success">{stats.checkedIn}</strong> no terreno ·{" "}
+            <strong className="text-foreground">{stats.done}</strong> já saíram ·{" "}
+            <strong className="text-primary">{stats.totalHours.toFixed(1)} h</strong> em turnos fechados
+          </p>
+        </div>
+
+        {/* Filters */}
+        <div className="space-y-3">
+          <div className="no-scrollbar flex gap-2 overflow-x-auto -mx-4 px-4 sm:mx-0 sm:px-0" role="tablist" aria-label="Filtrar por estado">
+            {FILTERS.map(f => (
+              <button
+                key={f.key}
+                role="tab"
+                aria-selected={statusFilter === f.key}
+                onClick={() => changeFilter(f.key)}
+                className={`shrink-0 px-4 py-2.5 rounded-full text-sm font-bold border transition-colors ${
+                  statusFilter === f.key
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-card text-muted-foreground border-border hover:bg-muted/50"
+                }`}
+                data-testid={`filter-${f.key}`}
+              >
+                {f.label} <span className="opacity-70">{f.count}</span>
+              </button>
+            ))}
           </div>
+          {entries.length > 8 && (
+            <div className="relative">
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground pointer-events-none" />
+              <input
+                type="search"
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="Pesquisar por nome ou ID…"
+                aria-label="Pesquisar trabalhadores"
+                className="w-full bg-card border-2 border-border rounded-xl pl-12 pr-4 py-3 font-medium focus:outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all"
+              />
+            </div>
+          )}
         </div>
 
         {/* Selection toolbar */}
         <div className="bg-card rounded-2xl shadow-sm border border-border p-3 flex items-center justify-between sticky top-[4.5rem] z-10">
           <button
             onClick={toggleAll}
-            className="flex items-center gap-2 px-3 py-2 text-sm font-bold text-foreground hover:bg-muted/50 rounded-lg transition-colors whitespace-nowrap"
+            disabled={visibleEntries.length === 0}
+            className="disabled:opacity-40 flex items-center gap-2 px-3 py-2 text-sm font-bold text-foreground hover:bg-muted/50 rounded-lg transition-colors whitespace-nowrap"
           >
             {allSelected
               ? <CheckSquare className="w-5 h-5 text-primary" />
@@ -264,20 +330,40 @@ export default function AttendancePage() {
             {allSelected ? "Desmarcar todos" : "Seleccionar todos"}
           </button>
           <span className="text-sm font-bold text-muted-foreground whitespace-nowrap pr-2">
-            {selected.size} de {entries.length}<span className="hidden sm:inline"> seleccionado{selected.size === 1 ? "" : "s"}</span>
+            {selected.size} de {visibleEntries.length}<span className="hidden sm:inline"> seleccionado{selected.size === 1 ? "" : "s"}</span>
           </span>
         </div>
 
         {/* Worker list */}
         <div className="bg-card rounded-2xl shadow-sm border border-border overflow-hidden">
-          {entries.length === 0 ? (
-            <div className="py-12 text-center text-muted-foreground">
+          {isLoading ? (
+            <div className="py-12 flex justify-center"><Spinner /></div>
+          ) : isError ? (
+            <div className="py-12 px-6 text-center text-destructive font-medium">
+              <p>Não foi possível carregar as entradas. Verifique a ligação.</p>
+              <button onClick={() => refetch()} className="mt-4 px-5 py-2.5 rounded-xl bg-destructive/10 font-bold hover:bg-destructive/20">
+                Tentar de novo
+              </button>
+            </div>
+          ) : entries.length === 0 ? (
+            <div className="py-12 px-6 text-center text-muted-foreground">
               <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
-              <p>Nenhum trabalhador registado ainda.</p>
+              <p>Ainda não há trabalhadores ativos.</p>
+              <Link href="/workers" className="mt-4 inline-flex px-5 py-2.5 rounded-xl bg-primary/10 text-primary font-bold hover:bg-primary/20">
+                Adicionar em Equipa
+              </Link>
+            </div>
+          ) : visibleEntries.length === 0 ? (
+            <div className="py-12 px-6 text-center text-muted-foreground">
+              <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
+              <p>Ninguém neste filtro.</p>
+              <button onClick={() => { changeFilter("all"); setSearch(""); }} className="mt-4 px-5 py-2.5 rounded-xl bg-primary/10 text-primary font-bold hover:bg-primary/20">
+                Ver todos
+              </button>
             </div>
           ) : (
             <ul className="divide-y divide-border">
-              {entries.map((e) => {
+              {visibleEntries.map((e) => {
                 const isIn = !!e.checkInAt && !e.checkOutAt;
                 const isDone = !!e.checkInAt && !!e.checkOutAt;
                 const isChecked = selected.has(e.workerId);
@@ -339,8 +425,8 @@ export default function AttendancePage() {
       <div className="fixed bottom-20 left-0 right-0 z-30 px-4 pointer-events-none">
         <div className={`max-w-3xl mx-auto rounded-2xl border-2 shadow-2xl backdrop-blur-xl transition-all ${
           selected.size > 0
-            ? "pointer-events-auto bg-card/95 border-primary opacity-100 translate-y-0"
-            : "pointer-events-none bg-card/60 border-border opacity-70 translate-y-2"
+            ? "pointer-events-auto bg-card/95 border-primary"
+            : "pointer-events-auto bg-card/95 border-border"
         }`}>
           <div className="p-3 grid grid-cols-2 gap-3">
             <button
@@ -578,6 +664,6 @@ export default function AttendancePage() {
       {shiftDraft && (
         <ShiftEditorModal draft={shiftDraft} workerOptions={workers} onClose={() => setShiftDraft(null)} />
       )}
-    </Layout>
+    </>
   );
 }

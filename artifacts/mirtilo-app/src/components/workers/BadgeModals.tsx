@@ -51,7 +51,7 @@ export function QRModal({ data, onClose }: { data: BadgeData; onClose: () => voi
     <BadgeModal
       data={data}
       onClose={onClose}
-      onDownload={() => svgRef.current && downloadSvgAsPng(svgRef.current, `qr-${data.id}.png`, 200, 200)}
+      onDownload={() => svgRef.current && downloadSvgAsPng(svgRef.current, `qr-${data.id}.png`)}
     >
       <QRCodeSVG ref={svgRef} value={data.id} size={200} level="H" />
     </BadgeModal>
@@ -78,7 +78,7 @@ export function BarcodeModal({ data, onClose }: { data: BadgeData; onClose: () =
     <BadgeModal
       data={data}
       onClose={onClose}
-      onDownload={() => svgRef.current && downloadSvgAsPng(svgRef.current, `barcode-${data.id}.png`, 300, 120)}
+      onDownload={() => svgRef.current && downloadSvgAsPng(svgRef.current, `barcode-${data.id}.png`)}
     >
       <svg ref={svgRef} className="w-full" />
     </BadgeModal>
